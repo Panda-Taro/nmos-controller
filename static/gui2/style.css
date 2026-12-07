@@ -85,7 +85,7 @@ html, body {
 }
 
 /* ==========================================
-   ロックスライダー
+   ロック（2秒長押しで解除 / タップでロック）
 ========================================== */
 .g2-lock-track {
     width: 220px;
@@ -99,6 +99,36 @@ html, body {
     transition: background 0.3s,
                 border-color 0.3s,
                 box-shadow 0.3s;
+    /* 長押し中にスクロール・文字選択・長押しメニューを出さない */
+    touch-action: none;
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+}
+
+/* 長押しの進み具合（左から緑が満ちる）
+   時間は script.js の UNLOCK_HOLD_MS で指定する */
+.g2-lock-fill {
+    position: absolute;
+    top: 0;
+    left: 0;
+    bottom: 0;
+    width: 0;
+    background: rgba(78,201,176,0.35);
+    pointer-events: none;
+    z-index: 0;
+    /* 途中で離したときは即座に元に戻す（逆戻りのアニメーションはしない） */
+    transition-property: none;
+}
+
+.g2-lock-track.holding .g2-lock-fill {
+    width: 100%;
+    transition-property: width;
+    transition-timing-function: linear;
+}
+
+.g2-lock-track.holding {
+    border-color: #4ec9b0;
 }
 
 .g2-lock-track.unlocked {
@@ -121,14 +151,11 @@ html, body {
     align-items: center;
     justify-content: center;
     font-size: 16px;
-    cursor: grab;
+    cursor: pointer;
     transition: left 0.2s, background 0.2s;
     z-index: 2;
     user-select: none;
-}
-
-.g2-lock-thumb:active {
-    cursor: grabbing;
+    pointer-events: none;
 }
 
 .g2-lock-thumb.unlocked {
@@ -244,18 +271,24 @@ html, body {
     pointer-events: none;
 }
 
-/* Dest横スクロール */
+/* Dest表示エリア
+   右端で折り返し、最大3行分の高さまで表示する。
+   4行目以降はこのエリア内だけを縦スクロールする
+   （最大の高さは script.js の updateDestScrollHeight() で
+     ボタンの実際の高さから計算して設定する） */
 .g2-dest-scroll {
-    overflow-x: auto;
-    overflow-y: hidden;
+    position: relative;
+    overflow-x: hidden;
+    overflow-y: auto;
     -webkit-overflow-scrolling: touch;
+    overscroll-behavior: contain;
     scrollbar-width: thin;
     scrollbar-color: #444 transparent;
     padding-bottom: 4px;
 }
 
 .g2-dest-scroll::-webkit-scrollbar {
-    height: 4px;
+    width: 4px;
 }
 
 .g2-dest-scroll::-webkit-scrollbar-track {
@@ -267,13 +300,33 @@ html, body {
     border-radius: 2px;
 }
 
-/* Destボタン横並び */
+/* Destボタン横並び（右端で折り返す） */
 .g2-dest-list {
     display: flex;
     flex-direction: row;
+    flex-wrap: wrap;
+    align-content: flex-start;
     gap: 8px;
-    min-width: max-content;
     padding: 2px;
+}
+
+/* 4行目以降があり、下にまだDestがあることを示す薄い影 */
+.g2-dest-pane {
+    position: relative;
+}
+
+.g2-dest-pane.more-below::after {
+    content: '';
+    position: absolute;
+    left: 12px;
+    right: 12px;
+    bottom: 8px;
+    height: 18px;
+    background: linear-gradient(
+        to bottom,
+        rgba(30,30,30,0),
+        rgba(30,30,30,0.95));
+    pointer-events: none;
 }
 
 /* ==========================================
@@ -444,6 +497,12 @@ html, body {
 .g2-src-btn.locked {
     opacity: 0.5;
     cursor: not-allowed;
+}
+
+/* 選択中Destに現在接続されているSource（軽いハイライト） */
+.g2-src-btn.connected {
+    border-color: #4ec9b0;
+    background: #22312c;
 }
 
 .g2-src-label {

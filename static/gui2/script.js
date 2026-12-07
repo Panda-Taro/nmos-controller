@@ -15,11 +15,13 @@ let destSortable       = null;
 let sourceSortable      = null;
 let layoutEditSnapshot  = null;   // キャンセル用の元の並び順
 
-// ロックスライダー
-let slideStartX     = 0;
-let slideThumbLeft  = 0;
-let isSliding       = false;
-const SLIDE_THRESHOLD = 150; // px
+// ロック解除（長押し）
+const UNLOCK_HOLD_MS  = 2000;   // 長押しでロック解除するまでの時間
+let unlockHoldTimer   = null;   // 長押し判定タイマー
+let lockTapArmed      = false;  // アンロック中のタップ（=ロック）受付中
+
+// Dest表示エリアの最大行数（これを超える分はエリア内を縦スクロール）
+const DEST_MAX_ROWS   = 3;
 
 // ==========================================
 // 初期化
@@ -37,6 +39,7 @@ document.addEventListener(
 
     await loadPanel(panelId);
     initLock();
+    initDestScroll();
     connectWebSocket();
 });
 
@@ -141,115 +144,126 @@ function setWsLed(connected) {
 
 // ==========================================
 // ロック機能
+//   ロック中   : 枠を2秒長押しで解除（押している間、左から緑が満ちる。
+//                途中で離す・指が枠の外へずれると中止）
+//   アンロック中: 枠をタップでロック
 // ==========================================
 function initLock() {
-    const thumb =
-        document.getElementById(
-            'g2-lock-thumb');
     const track =
         document.getElementById(
             'g2-lock-track');
+    const fill =
+        document.getElementById(
+            'g2-lock-fill');
 
-    if (!thumb || !track) return;
+    if (!track) return;
 
-    // マウス
-    thumb.addEventListener(
-        'mousedown', onSlideStart);
-    document.addEventListener(
-        'mousemove', onSlideMove);
-    document.addEventListener(
-        'mouseup', onSlideEnd);
+    // 満ちる速さを長押し時間と一致させる
+    if (fill) {
+        fill.style.transitionDuration =
+            `${UNLOCK_HOLD_MS}ms`;
+    }
 
-    // タッチ
-    thumb.addEventListener(
-        'touchstart', onSlideStart,
-        { passive: true });
-    document.addEventListener(
-        'touchmove', onSlideMove,
-        { passive: false });
-    document.addEventListener(
-        'touchend', onSlideEnd);
+    // マウス・タッチ共通（Pointer Events）
+    track.addEventListener(
+        'pointerdown', onLockPointerDown);
+    window.addEventListener(
+        'pointermove', onLockPointerMove);
+    window.addEventListener(
+        'pointerup', onLockPointerUp);
+    window.addEventListener(
+        'pointercancel', cancelUnlockHold);
+    // 長押しで出るメニューを抑止
+    track.addEventListener(
+        'contextmenu', e => e.preventDefault());
+    // 長押し中に別アプリへ切り替わった場合等は中止
+    window.addEventListener(
+        'blur', cancelUnlockHold);
 
     // 初期状態: ロック
     applyLock(true);
 }
 
-function onSlideStart(e) {
-    if (!isLocked) return;
-    isSliding  = true;
-    slideStartX = e.touches
-        ? e.touches[0].clientX
-        : e.clientX;
-    slideThumbLeft = 2;
+function onLockPointerDown(e) {
+    // 左ボタン（タッチ・ペンは0）以外は無視
+    if (e.button !== 0) return;
+    e.preventDefault();
+
+    if (isLocked) {
+        startUnlockHold();
+    } else {
+        // アンロック中：離したときにロックする
+        lockTapArmed = true;
+    }
 }
 
-function onSlideMove(e) {
-    if (!isSliding) return;
-    if (e.cancelable) e.preventDefault();
+function onLockPointerMove(e) {
+    if (!unlockHoldTimer && !lockTapArmed) return;
+    // 指（カーソル）が枠の外へずれたら中止
+    if (!isPointInLockTrack(e.clientX, e.clientY)) {
+        cancelUnlockHold();
+        lockTapArmed = false;
+    }
+}
 
-    const clientX = e.touches
-        ? e.touches[0].clientX
-        : e.clientX;
-    const delta = clientX - slideStartX;
+function onLockPointerUp(e) {
+    // 2秒経過前に離した → 解除しない
+    cancelUnlockHold();
+
+    if (lockTapArmed) {
+        lockTapArmed = false;
+        if (!isLocked &&
+            isPointInLockTrack(e.clientX, e.clientY)) {
+            applyLock(true);
+        }
+    }
+}
+
+function isPointInLockTrack(x, y) {
     const track =
         document.getElementById(
             'g2-lock-track');
-    const maxLeft =
-        track.offsetWidth - 34;
-    const newLeft = Math.max(
-        2, Math.min(maxLeft, 2 + delta)
-    );
+    if (!track) return false;
+    const r = track.getBoundingClientRect();
+    return x >= r.left && x <= r.right
+        && y >= r.top  && y <= r.bottom;
+}
 
-    const thumb =
+function startUnlockHold() {
+    cancelUnlockHold();
+
+    const track =
         document.getElementById(
-            'g2-lock-thumb');
-    thumb.style.transition = 'none';
-    thumb.style.left = `${newLeft}px`;
-
-    // スライド量に応じてラベルを変化
-    const ratio = delta / SLIDE_THRESHOLD;
+            'g2-lock-track');
     const label =
         document.getElementById(
             'g2-lock-label');
-    if (ratio >= 1) {
-        label.textContent = 'アンロック！';
-        label.style.color = '#4ec9b0';
-    } else {
-        label.textContent =
-            'スライドでアンロック';
-        label.style.color = '#888';
-    }
-}
 
-function onSlideEnd(e) {
-    if (!isSliding) return;
-    isSliding = false;
+    track?.classList.add('holding');
+    if (label) label.textContent = '解除中…';
 
-    const clientX = e.changedTouches
-        ? e.changedTouches[0].clientX
-        : e.clientX;
-    const delta = clientX - slideStartX;
-
-    if (delta >= SLIDE_THRESHOLD) {
+    unlockHoldTimer = setTimeout(() => {
+        unlockHoldTimer = null;
+        track?.classList.remove('holding');
         applyLock(false);
-    } else {
-        // 元の位置に戻す
-        const thumb =
-            document.getElementById(
-                'g2-lock-thumb');
-        thumb.style.transition = '';
-        thumb.style.left = '2px';
-        const label =
-            document.getElementById(
-                'g2-lock-label');
-        label.textContent =
-            'スライドでアンロック';
-        label.style.color = '#888';
+    }, UNLOCK_HOLD_MS);
+}
+
+function cancelUnlockHold() {
+    if (!unlockHoldTimer) return;
+    clearTimeout(unlockHoldTimer);
+    unlockHoldTimer = null;
+
+    document.getElementById('g2-lock-track')
+        ?.classList.remove('holding');
+    const label =
+        document.getElementById(
+            'g2-lock-label');
+    if (label && isLocked) {
+        label.textContent = '長押しで解除';
     }
 }
 
-// applyLock を差し替え
-// applyLock を差し替え
 function applyLock(locked) {
     isLocked = locked;
 
@@ -278,12 +292,9 @@ function applyLock(locked) {
     if (locked) {
         // ロック状態
         thumb.textContent = '🔒';
-        thumb.style.left  = '2px';
         thumb.classList.remove('unlocked');
-        thumb.onclick = null;
 
-        label.textContent =
-            'スライドでアンロック';
+        label.textContent = '長押しで解除';
         label.classList.remove('unlocked');
 
         track.classList.remove('unlocked');
@@ -307,8 +318,6 @@ function applyLock(locked) {
         // アンロック状態
         thumb.textContent = '🔓';
         thumb.classList.add('unlocked');
-        thumb.style.left = '';
-        thumb.onclick = () => applyLock(true);
 
         label.textContent = 'タップでロック';
         label.classList.add('unlocked');
@@ -357,6 +366,10 @@ function renderSources() {
     // 選択中Destの"none"カテゴリを特定
     const noneCategories =
         getNoneCategories();
+
+    // 選択中Destに現在接続されているSource
+    const highlightedIds =
+        getHighlightedSourceIds();
 
     list.innerHTML = '';
     sources.forEach(src => {
@@ -421,6 +434,11 @@ function renderSources() {
         // ロック中スタイル
         if (isLocked) {
             btn.classList.add('locked');
+        }
+
+        // 選択中Destに接続中のSourceを軽くハイライト
+        if (highlightedIds.has(src.id)) {
+            btn.classList.add('connected');
         }
 
         btn.addEventListener(
@@ -566,13 +584,87 @@ function renderDests() {
         );
         list.appendChild(btn);
     });
+
+    updateDestScrollHeight();
+}
+
+// ==========================================
+// Dest表示エリアの高さ（最大3行）
+// ==========================================
+function initDestScroll() {
+    const scroll =
+        document.querySelector('.g2-dest-scroll');
+    scroll?.addEventListener(
+        'scroll', updateDestMoreBelow,
+        { passive: true });
+    // 画面幅が変わると行数が変わるため再計算
+    window.addEventListener(
+        'resize', updateDestScrollHeight);
+    updateDestScrollHeight();
+}
+
+// ボタンの実際の高さから「3行分」の高さを求め、
+// Dest表示エリアの最大の高さとして設定する
+// （1〜3行のときは行数に合わせて縮み、4行目以降はエリア内スクロール）
+function updateDestScrollHeight() {
+    const scroll =
+        document.querySelector('.g2-dest-scroll');
+    const list =
+        document.getElementById('g2-dest-list');
+    if (!scroll || !list) return;
+
+    const btn = list.querySelector('.g2-dest-btn');
+    if (!btn) {
+        scroll.style.maxHeight = '';
+        updateDestMoreBelow();
+        return;
+    }
+
+    const listStyle   = getComputedStyle(list);
+    const scrollStyle = getComputedStyle(scroll);
+    const rowGap = parseFloat(listStyle.rowGap) || 0;
+    const btnH   = btn.getBoundingClientRect().height;
+
+    const maxH =
+        btnH * DEST_MAX_ROWS
+        + rowGap * (DEST_MAX_ROWS - 1)
+        + (parseFloat(listStyle.paddingTop)    || 0)
+        + (parseFloat(listStyle.paddingBottom) || 0)
+        + (parseFloat(scrollStyle.paddingBottom) || 0);
+
+    // 端数で3行ちょうどでもスクロールが出ないよう1px余裕を持たせる
+    scroll.style.maxHeight = `${Math.ceil(maxH) + 1}px`;
+    updateDestMoreBelow();
+}
+
+// 下にまだDestがある（4行目以降が隠れている）ときは薄い影を出す
+function updateDestMoreBelow() {
+    const scroll =
+        document.querySelector('.g2-dest-scroll');
+    const pane =
+        document.getElementById('g2-dest-pane');
+    if (!scroll || !pane) return;
+    const moreBelow =
+        scroll.scrollTop + scroll.clientHeight
+            < scroll.scrollHeight - 2;
+    pane.classList.toggle('more-below', moreBelow);
 }
 
 // ==========================================
 // 接続中SourceボタンラベルOR──
 // ==========================================
 function getConnectedSourceLabel(dest) {
-    if (!panelData) return null;
+    const matched = getConnectedSources(dest);
+    // 最初に一致したSourceのラベルを表示
+    return matched.length ? matched[0].label : null;
+}
+
+// Destに現在接続されているSource（Sourcesの行）を返す
+//   Destが監視するV/A/ANCの全てが、同じSource行のsenderと
+//   一致する場合のみ「接続中」とみなす（部分一致は含めない）
+//   同じ組み合わせのSource行が複数ある場合は全て返す
+function getConnectedSources(dest) {
+    if (!panelData || !dest) return [];
 
     // "none"でないReceiverを収集
     const categories = [
@@ -607,26 +699,36 @@ function getConnectedSourceLabel(dest) {
 
     // 監視対象が0件
     if (connectedSenderIds.length === 0)
-        return null;
+        return [];
 
     // 1件でもsidがnullなら「──」
     if (connectedSenderIds.some(
         c => !c.sid
-    )) return null;
+    )) return [];
 
     // 全senderIdがSourcesの同一行と一致するか
     const sources = panelData.sources || [];
-    for (const src of sources) {
-        const allMatch =
-            connectedSenderIds.every(c => {
-                const srcVal = src[c.sendKey];
-                return srcVal === c.sid;
-            });
-        if (allMatch) return src.label;
-    }
+    return sources.filter(src =>
+        connectedSenderIds.every(c => {
+            const srcVal = src[c.sendKey];
+            return srcVal === c.sid;
+        })
+    );
+}
 
-    // 一致するSourceなし → 「──」
-    return null;
+// 選択中Destに現在接続されているSourceのIDの集合
+// （Dest未選択・ロック中・レイアウト変更中は空）
+function getHighlightedSourceIds() {
+    const ids = new Set();
+    if (!selectedDestId || isLocked
+        || layoutEditMode || !panelData) {
+        return ids;
+    }
+    const dest = (panelData.destinations || [])
+        .find(d => d.id === selectedDestId);
+    getConnectedSources(dest)
+        .forEach(src => ids.add(src.id));
+    return ids;
 }
 
 // ==========================================
