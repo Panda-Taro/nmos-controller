@@ -483,6 +483,19 @@ function selectDest(material, paneKey) {
     maybeExecuteDirect();
 }
 
+// 選択中Destinationに今つながっているSourceのID（TAKE/Direct共通）
+// 次の場合はnull（＝ハイライトしない）
+//   ・Destination未選択
+//   ・接続状態が「接続中」以外（エラー・オフライン・未接続）
+//     ※エラー時は「つなごうとしたSource」が記録されているため除外する
+//   ・接続先のIDが記録されていない（番組ロードでSDP素材をつないだ場合など）
+function getConnectedSourceId() {
+    if (!selectedDest) return null;
+    const conn = connectionMap[selectedDest.material.resource_id];
+    if (!conn || conn.status !== 'connected') return null;
+    return conn.sender_resource_id || null;
+}
+
 function clearSelection() {
     selectedSource = null;
     selectedDest   = null;
@@ -818,9 +831,14 @@ function buildCard(m, cardIdx, pane, paneKey, rowIdx) {
     card.dataset.rowIdx     = rowIdx;
 
     // 選択状態
-    if (pane === 'source' && selectedSource &&
-        selectedSource.material.resource_id === m.resource_id)
-        card.classList.add('selected-source');
+    if (pane === 'source') {
+        if (selectedSource &&
+            selectedSource.material.resource_id === m.resource_id)
+            card.classList.add('selected-source');
+        // 選択中Destinationに今つながっているSource（選択中の表示を優先）
+        else if (m.resource_id === getConnectedSourceId())
+            card.classList.add('connected-source');
+    }
     if (pane === 'dest' && selectedDest &&
         selectedDest.material.resource_id === m.resource_id)
         card.classList.add('selected-dest');

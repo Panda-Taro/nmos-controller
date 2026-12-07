@@ -646,6 +646,15 @@ body.size-small {
     transform: scale(1.04);
 }
 
+/* 選択中Destinationに今つながっているSource（TAKE/Direct共通）
+   選択中Source（緑の実線太枠＋光彩＋拡大）と区別するため、
+   Destinationカードの接続中Source名と同じ水色の点線枠・光彩/拡大なし */
+.material-card.connected-source,
+.material-card.connected-source:hover {
+    background: #12222d;
+    border: 2px dashed #4fc3f7;
+}
+
 /* ==========================================
    カード内レイアウト
 ========================================== */
