@@ -68,7 +68,7 @@ document.addEventListener('DOMContentLoaded', () => {
 // ==========================================
 function connectWebSocket() {
     const ws =
-        new WebSocket(`ws://${location.host}/ws/gui`);
+        new WebSocket(`ws://${location.host}/ws/gui?view=system`);
     ws.onopen  = () => updateStatusLed(true);
     ws.onclose = () => {
         updateStatusLed(false);

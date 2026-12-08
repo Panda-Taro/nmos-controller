@@ -48,7 +48,7 @@ window.onShellShow = async function () {
 // WebSocket接続
 // ==========================================
 function connectWebSocket() {
-    const wsUrl = `ws://${location.host}/ws/gui`;
+    const wsUrl = `ws://${location.host}/ws/gui?view=node`;
     ws = new WebSocket(wsUrl);
 
     ws.onopen = () => {

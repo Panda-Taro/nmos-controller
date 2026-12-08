@@ -15,7 +15,9 @@ ExecStart=/home/{{ACCOUNT_NAME}}/nmos-controller/venv/bin/python3 main.py
 #  付与されてしまうため、systemd側でこのユニットにのみ付与する)
 AmbientCapabilities=CAP_NET_BIND_SERVICE
 
-Restart=on-failure
+# 異常終了に限らず、どのような終了でも5秒後に自動で再起動する（v1.3.0〜）
+# （systemctl stop による停止は対象外）
+Restart=always
 RestartSec=5
 
 StandardOutput=journal

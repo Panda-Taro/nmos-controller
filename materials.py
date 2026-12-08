@@ -10,6 +10,8 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
 
+from storage import write_json_atomic, load_json_with_recovery
+
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
@@ -22,17 +24,16 @@ DATABASE_PATH = Path(__file__).parent / "data" / "database.json"
 # ==========================================
 # ユーティリティ
 # ==========================================
+# 保存・読み込みは storage.py の安全な方式を使う
+# （途中で止まっても元のファイルが残る／壊れていたら .bak から復旧）
 def load_config() -> dict:
-    with open(CONFIG_PATH, "r", encoding="utf-8") as f:
-        return json.load(f)
+    return load_json_with_recovery(CONFIG_PATH)
 
 def load_db() -> dict:
-    with open(DATABASE_PATH, "r", encoding="utf-8") as f:
-        return json.load(f)
+    return load_json_with_recovery(DATABASE_PATH)
 
 def save_db(db: dict):
-    with open(DATABASE_PATH, "w", encoding="utf-8") as f:
-        json.dump(db, f, indent=2, ensure_ascii=False)
+    write_json_atomic(DATABASE_PATH, db, indent=2, backup=True)
 
 def get_sdp_dir() -> Path:
     config  = load_config()

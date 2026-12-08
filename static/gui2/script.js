@@ -93,7 +93,7 @@ async function loadPanel(panelId) {
 // ==========================================
 function connectWebSocket() {
     const wsUrl =
-        `ws://${location.host}/ws/gui`;
+        `ws://${location.host}/ws/gui?view=panel`;
     ws = new WebSocket(wsUrl);
 
     ws.onopen = () => {

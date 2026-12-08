@@ -783,16 +783,14 @@ async def fetch_all_active_connections() -> dict:
         ...
     }
     """
-    import json as _json
-    from pathlib import Path as _Path
+    from materials import load_db
 
-    DATABASE_PATH = _Path("data/database.json")
     result = {}
 
     # database.json から全Receiverを取得
+    # （壊れていた場合は .bak から復旧する共通の読み込み処理を使う）
     try:
-        with open(DATABASE_PATH, "r", encoding="utf-8") as f:
-            db = _json.load(f)
+        db = load_db()
     except Exception as e:
         logger.error(f"番組保存: database.json 読み込みエラー: {e}")
         return {}

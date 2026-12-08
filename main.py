@@ -13,8 +13,14 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
 import uvicorn
 
+from storage import write_json_atomic, load_json_with_recovery
+from daily_log import (
+    DailyFileHandler, cleanup_old_logs, get_retention_days
+)
+
 # ==========================================
 # 設定ファイルの読み込み
+# （保存・読み込みは storage.py の安全な方式を使う）
 # ==========================================
 CONFIG_PATH = Path(__file__).parent / "data" / "config.json"
 
@@ -25,12 +31,10 @@ def load_config():
             f"{CONFIG_PATH}"
         )
         sys.exit(1)
-    with open(CONFIG_PATH, "r", encoding="utf-8") as f:
-        return json.load(f)
+    return load_json_with_recovery(CONFIG_PATH)
 
 def save_config(config: dict):
-    with open(CONFIG_PATH, "w", encoding="utf-8") as f:
-        json.dump(config, f, indent=4, ensure_ascii=False)
+    write_json_atomic(CONFIG_PATH, config, indent=4, backup=True)
 
 # ==========================================
 # config.json の自動補完
@@ -94,23 +98,40 @@ def detect_netplan() -> tuple[str, str]:
 # ロギングの設定
 # ==========================================
 def setup_logging(config: dict):
+    # ※ python3 main.py で起動すると、uvicorn が "main" として本ファイルを
+    #   もう一度読み込むため、この関数は2回呼ばれる。2回目は何もしない
+    #   （ログファイルを二重に開かない）。
+    if logging.getLogger().handlers:
+        return logging.getLogger(__name__)
+
     log_dir = Path(config["log"]["directory"])
     log_dir.mkdir(parents=True, exist_ok=True)
 
-    log_file = log_dir / \
-        f"{datetime.now().strftime('%Y-%m-%d')}.log"
+    # 日付が変わったら YYYY-MM-DD.log へ切り替え、
+    # 保存期間（既定90日）を過ぎた古いログは削除する
+    retention_days = get_retention_days(config)
+    file_handler   = DailyFileHandler(log_dir, retention_days)
 
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s [%(levelname)s] %(message)s",
         handlers=[
-            logging.FileHandler(
-                log_file, encoding="utf-8"
-            ),
+            file_handler,
             logging.StreamHandler()
         ]
     )
-    return logging.getLogger(__name__)
+    logger = logging.getLogger(__name__)
+
+    deleted = cleanup_old_logs(
+        log_dir, retention_days,
+        keep=Path(file_handler.baseFilename)
+    )
+    if deleted:
+        logger.info(
+            f"保存期間({retention_days}日)を過ぎたログを"
+            f"{len(deleted)}件削除しました: {', '.join(sorted(deleted))}"
+        )
+    return logger
 
 # ==========================================
 # database.json の初期化
@@ -135,11 +156,7 @@ def init_database(logger):
             "rest_api_triggers": {},
             "send_interval_ms":  100
         }
-        with open(DB_PATH, "w", encoding="utf-8") as f:
-            json.dump(
-                default_db, f,
-                ensure_ascii=False, indent=2
-            )
+        write_json_atomic(DB_PATH, default_db, indent=2)
         logger.info("database.json を作成しました")
     else:
         # ==========================================
@@ -148,8 +165,7 @@ def init_database(logger):
         # rest_api_triggers キーを保証する
         # ==========================================
         try:
-            with open(DB_PATH, "r", encoding="utf-8") as f:
-                db = json.load(f)
+            db = load_json_with_recovery(DB_PATH)
 
             changed = False
 
@@ -172,13 +188,9 @@ def init_database(logger):
                 )
 
             if changed:
-                with open(
-                    DB_PATH, "w", encoding="utf-8"
-                ) as f:
-                    json.dump(
-                        db, f,
-                        ensure_ascii=False, indent=2
-                    )
+                write_json_atomic(
+                    DB_PATH, db, indent=2, backup=True
+                )
                 logger.info(
                     "database.json マイグレーション完了"
                 )
@@ -212,11 +224,18 @@ async def lifespan(app: FastAPI):
         f"{rds_host}:{query_port}"
     )
 
-    asyncio.create_task(
+    # 常駐処理の参照を保持する（Python公式の推奨。参照が無いと
+    # 実行途中で破棄される可能性がある）。終了時に止める。
+    rds_task = asyncio.create_task(
         connect_rds_websocket(rds_host, query_port)
     )
 
     yield
+
+    from is04 import stop_background_tasks
+    rds_task.cancel()
+    await asyncio.gather(rds_task, return_exceptions=True)
+    await stop_background_tasks()
     logger.info("NMOSコントローラ 終了")
 
 # ==========================================
@@ -330,5 +349,9 @@ if __name__ == "__main__":
         "main:app",
         host=config["server"]["host"],
         port=config["server"]["port"],
-        reload=False
+        reload=False,
+        # WebSocketの圧縮を使わない。圧縮は接続ごとに行われ、その間は
+        # 他の処理（TAKE等）が待たされる（計測で4〜5倍の時間がかかった）。
+        # 画面ごとに必要なデータだけを送るため、通信量の増加はわずか。
+        ws_per_message_deflate=False
     )

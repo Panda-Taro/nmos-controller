@@ -30,8 +30,49 @@ is04_status = {
     "error":        None
 }
 
-# GUI①へのWebSocket接続管理
-gui_clients: list[WebSocket] = []
+# ==========================================
+# GUIへのWebSocket接続管理
+# ==========================================
+# 各画面は接続時に /ws/gui?view=... で画面の種類を名乗り、
+# サーバーはその画面が使うメッセージだけを送る
+#   control : Control画面   … RDS接続状態・機器データ(IDのみ)・接続状態
+#   node    : Node GUI      … RDS接続状態・機器データ(全データ)
+#   system  : System画面    … RDS接続状態
+#   panel   : オペレータGUI … 接続状態・パネル更新通知
+#   指定なし（古い画面のキャッシュ等）… すべて（従来どおり）
+GUI_VIEW_MESSAGES = {
+    "control": {"is04_status", "nmos_data", "connection_map"},
+    "node":    {"is04_status", "nmos_data"},
+    "system":  {"is04_status"},
+    "panel":   {"connection_map", "gui2_panel_layout_updated"},
+}
+GUI_VIEW_ALL = "all"
+
+# 1クライアントへの送信がこの秒数以上進まない場合は、その端末を切断する
+# （応答しない端末が1台あっても、他の端末への配信やTAKEの応答を
+#   待たせないため。端末側は切断されると3秒後に自動で再接続する）
+GUI_SEND_TIMEOUT = 5.0
+
+# 機器データ(nmos_data)の配信をまとめる間隔（秒）
+# RDSからの変更通知のたびに全データを送るのではなく、
+# この間隔の間に来た変更をまとめて最新の状態を1回だけ送る
+NMOS_BROADCAST_INTERVAL = 0.5
+
+
+class GuiClient:
+    """GUIのWebSocket接続1本分"""
+    __slots__ = ("websocket", "view", "host")
+
+    def __init__(self, websocket: WebSocket, view: str, host: str):
+        self.websocket = websocket
+        self.view      = view
+        self.host      = host
+
+
+gui_clients: list[GuiClient] = []
+
+# 実行中の補助タスク（参照を保持し、終了時に止める）
+_background_tasks: set[asyncio.Task] = set()
 
 router = APIRouter()
 
@@ -157,18 +198,14 @@ async def connect_rds_websocket(
             is04_status["last_updated"] = \
                 datetime.now().isoformat()
 
-            # GUI①にステータスとデータを通知
+            # GUIにステータスを通知
             await broadcast_to_gui({
                 "type": "is04_status",
                 "data": is04_status
             })
-            await broadcast_to_gui({
-                "type": "nmos_data",
-                "data": nmos_data
-            })
 
-            # IS-05のconnectionMapを更新
-            await notify_is05_nmos_updated()
+            # 機器データの配信とIS-05のconnectionMap更新（まとめて実行）
+            request_nmos_broadcast()
 
             # IS-04 WebSocket：2段階接続
             base_url  = (
@@ -244,11 +281,8 @@ async def connect_rds_websocket(
                             rds_host, query_port)
                         is04_status["last_updated"] = \
                             datetime.now().isoformat()
-                        await broadcast_to_gui({
-                            "type": "nmos_data",
-                            "data": nmos_data
-                        })
-                        await notify_is05_nmos_updated()
+                        # 機器データの配信とIS-05のconnectionMap更新
+                        request_nmos_broadcast()
                     except asyncio.CancelledError:
                         raise
                     except Exception as e:
@@ -339,7 +373,9 @@ async def listen_to_subscription(
         async for message in ws:
             try:
                 data = json.loads(message)
-                await handle_ws_message(data)
+                # 購読は種類ごとに分けているので、
+                # この購読の種類をそのまま渡す
+                await handle_ws_message(data, resource)
             except Exception as e:
                 logger.error(
                     f"IS-04: {resource} "
@@ -367,11 +403,24 @@ async def notify_is05_nmos_updated():
 # ==========================================
 # WebSocketメッセージ処理
 # ==========================================
-async def handle_ws_message(data: dict):
-    """RDSからのWebSocketメッセージを処理する"""
+async def handle_ws_message(
+    data: dict,
+    subscription_resource: str | None = None
+):
+    """
+    RDSからのWebSocketメッセージを処理する
+
+    subscription_resource: この通知を受け取った購読の種類
+      （nodes/devices/senders/receivers/sources/flows）
+      購読は種類ごとに分けているので、通知の中身はすべてこの種類。
+      （以前は中身の項目から推測しており、sender等の通知が
+        nodes として記録されていた）
+    """
     try:
         if "grain" in data:
             grain = data["grain"]
+            grain_type = resolve_grain_resource_type(
+                subscription_resource, grain)
             if "data" in grain:
                 for item in grain["data"]:
                     if "post" in item \
@@ -379,7 +428,7 @@ async def handle_ws_message(data: dict):
                         resource = item["post"]
                         resource_id   = \
                             resource.get("id")
-                        resource_type = \
+                        resource_type = grain_type or \
                             detect_resource_type(
                                 resource)
                         if resource_type \
@@ -398,7 +447,7 @@ async def handle_ws_message(data: dict):
                         resource = item["pre"]
                         resource_id   = \
                             resource.get("id")
-                        resource_type = \
+                        resource_type = grain_type or \
                             detect_resource_type(
                                 resource)
                         if resource_type \
@@ -415,23 +464,45 @@ async def handle_ws_message(data: dict):
         is04_status["last_updated"] = \
             datetime.now().isoformat()
 
-        await broadcast_to_gui({
-            "type": "nmos_data",
-            "data": nmos_data
-        })
-
-        # IS-05のconnectionMapを更新
-        await notify_is05_nmos_updated()
+        # 機器データの配信とIS-05のconnectionMap更新
+        # （0.5秒以内の変更はまとめて1回にする。ここでは配信の完了を
+        #   待たないので、RDSからの次の通知をすぐ受け取れる）
+        request_nmos_broadcast()
 
     except Exception as e:
         logger.error(
             f"IS-04: メッセージ処理エラー: {e}"
         )
 
+def resolve_grain_resource_type(
+    subscription_resource: str | None,
+    grain: dict
+) -> str | None:
+    """
+    変更通知(grain)のリソースの種類を決める
+      1. 購読の種類（通常はこれで決まる）
+      2. grain の topic（例: "/senders/"）
+      どちらでも決まらなければ None
+      （呼び出し側で項目ごとの推測 detect_resource_type に任せる）
+    """
+    if subscription_resource in nmos_data:
+        return subscription_resource
+    topic = grain.get("topic")
+    if isinstance(topic, str):
+        name = topic.strip("/").split("/")[0]
+        if name in nmos_data:
+            return name
+    return None
+
 def detect_resource_type(
     resource: dict
 ) -> str | None:
-    """リソースの種類を判定する"""
+    """
+    リソースの中身から種類を推測する
+    （購読の種類も topic も分からない場合の予備。
+      sender等にも description があるため、
+      正確には判定できない）
+    """
     if "node_id" not in resource \
             and "description" in resource:
         return "nodes"
@@ -452,37 +523,188 @@ def detect_resource_type(
     return None
 
 # ==========================================
-# GUI①へのブロードキャスト
+# GUIへのブロードキャスト
 # ==========================================
+def _message_variant(view: str, msg_type: str) -> str | None:
+    """
+    その画面へ送る形を返す
+      None   : 送らない（その画面では使わないメッセージ）
+      "ids"  : 機器データのIDのみ（Control画面のオンライン判定用）
+      "full" : そのまま
+    """
+    if view == GUI_VIEW_ALL:
+        return "full"
+    allowed = GUI_VIEW_MESSAGES.get(view)
+    if allowed is None or msg_type not in allowed:
+        return None
+    if msg_type == "nmos_data" and view == "control":
+        return "ids"
+    return "full"
+
+
+def _ids_only_nmos_message(message: dict) -> dict:
+    """
+    Control画面向けの機器データ
+    （Control画面は senders / receivers に resource_id が
+      あるかどうかだけでオンライン判定しているため、IDのみ送る）
+    """
+    data = message.get("data") or {}
+    return {
+        "type": "nmos_data",
+        "data": {
+            "senders":   {rid: True for rid in data.get("senders", {})},
+            "receivers": {rid: True for rid in data.get("receivers", {})}
+        }
+    }
+
+
+def _message_text(message: dict, variant: str) -> str:
+    body = _ids_only_nmos_message(message)         if variant == "ids" else message
+    return json.dumps(body, ensure_ascii=False)
+
+
+async def _send_to_client(client: GuiClient, text: str) -> bool:
+    """
+    1クライアントへ送信する。GUI_SEND_TIMEOUT 秒以内に送れなければ
+    False を返す（切断済みの場合も False）
+    """
+    try:
+        await asyncio.wait_for(
+            client.websocket.send_text(text),
+            GUI_SEND_TIMEOUT
+        )
+        return True
+    except asyncio.TimeoutError:
+        logger.warning(
+            f"GUI WebSocket: {client.host}({client.view}) への送信が"
+            f"{GUI_SEND_TIMEOUT:g}秒以上進まないため切断します"
+        )
+        return False
+    except Exception:
+        return False
+
+
 async def broadcast_to_gui(message: dict):
-    """接続中の全GUI①クライアントにメッセージ送信"""
+    """
+    接続中のGUIクライアントへメッセージを送る
+    ・画面の種類ごとに、その画面が使うメッセージだけを送る
+    ・全クライアントへ同時に送り、1台あたり GUI_SEND_TIMEOUT 秒で
+      打ち切る（応答しない端末が1台あっても全体が止まらない）
+    """
     if not gui_clients:
         return
 
-    message_str = json.dumps(
-        message, ensure_ascii=False)
-    disconnected = []
+    msg_type = message.get("type")
+    texts: dict[str, str] = {}    # 形ごとに1回だけ文字列化する
+    targets: list[tuple[GuiClient, str]] = []
 
     # 送信中(await中)に他の処理が gui_clients を増減させても
     # 影響を受けないよう、コピーに対して送信する
     for client in list(gui_clients):
-        try:
-            await client.send_text(message_str)
-        except Exception:
-            disconnected.append(client)
+        variant = _message_variant(client.view, msg_type)
+        if variant is None:
+            continue
+        if variant not in texts:
+            texts[variant] = _message_text(message, variant)
+        targets.append((client, texts[variant]))
 
-    # 切断済みクライアントを除外
-    # （接続受付側や同時に走った別の送信処理が先に除外している
-    #   場合があるため、残っているときだけ除外する）
-    for client in disconnected:
-        _remove_gui_client(client)
+    if not targets:
+        return
 
-def _remove_gui_client(websocket: WebSocket):
-    """gui_clients から除外する（既に除外済みなら何もしない）"""
-    for i, client in enumerate(gui_clients):
-        if client is websocket:
+    results = await asyncio.gather(*[
+        _send_to_client(client, text)
+        for client, text in targets
+    ])
+
+    # 送れなかったクライアントを除外・切断
+    for (client, _), ok in zip(targets, results):
+        if not ok:
+            _drop_gui_client(client)
+
+
+def _remove_gui_client(client: GuiClient) -> bool:
+    """
+    gui_clients から除外する（既に除外済みなら何もしない）
+    除外した場合 True を返す
+    """
+    for i, c in enumerate(gui_clients):
+        if c is client:
             del gui_clients[i]
-            return
+            return True
+    return False
+
+
+def _spawn(coro) -> asyncio.Task:
+    """補助タスクを起動し、終わるまで参照を保持する"""
+    task = asyncio.create_task(coro)
+    _background_tasks.add(task)
+    task.add_done_callback(_background_tasks.discard)
+    return task
+
+
+def _drop_gui_client(client: GuiClient):
+    """一覧から外し、接続を閉じる（閉じる処理は待たない）"""
+    if _remove_gui_client(client):
+        _spawn(_close_quietly(client.websocket))
+
+
+async def _close_quietly(websocket: WebSocket):
+    try:
+        await asyncio.wait_for(websocket.close(), 1.0)
+    except Exception:
+        pass
+
+
+# ==========================================
+# 機器データ(nmos_data)の配信（まとめて送る）
+# ==========================================
+_nmos_dirty = False
+_nmos_broadcast_task: asyncio.Task | None = None
+
+
+def request_nmos_broadcast():
+    """
+    機器データの配信を予約する。
+    NMOS_BROADCAST_INTERVAL 秒の間に来た変更はまとめて、最新の状態を
+    1回だけ送る。IS-05の接続状態の確認（notify_is05_nmos_updated）も
+    同じタイミングで1回だけ行う。
+    呼び出し側は配信の完了を待たない。
+    """
+    global _nmos_dirty, _nmos_broadcast_task
+    _nmos_dirty = True
+    if _nmos_broadcast_task is None or _nmos_broadcast_task.done():
+        _nmos_broadcast_task = asyncio.create_task(
+            _nmos_broadcast_loop()
+        )
+
+
+async def _nmos_broadcast_loop():
+    global _nmos_dirty
+    # 配信中に新しい変更が来た場合は、もう1周して最新の状態を送る
+    while _nmos_dirty:
+        await asyncio.sleep(NMOS_BROADCAST_INTERVAL)
+        _nmos_dirty = False
+        try:
+            await broadcast_to_gui({
+                "type": "nmos_data",
+                "data": nmos_data
+            })
+            await notify_is05_nmos_updated()
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            logger.error(f"IS-04: 機器データ配信エラー: {e}")
+
+
+async def stop_background_tasks():
+    """終了時に補助タスクを止める"""
+    tasks = [
+        t for t in [_nmos_broadcast_task, *_background_tasks]
+        if t is not None and not t.done()
+    ]
+    for t in tasks:
+        t.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
 
 # ==========================================
 # APIエンドポイント
@@ -528,28 +750,36 @@ async def get_all():
 @router.websocket("/ws/gui")
 async def websocket_gui(websocket: WebSocket):
     await websocket.accept()
-    gui_clients.append(websocket)
+
+    # 画面の種類（/ws/gui?view=...）。指定なし・不明は従来どおり全部送る
+    view = websocket.query_params.get("view", "")
+    if view not in GUI_VIEW_MESSAGES:
+        view = GUI_VIEW_ALL
+    host = websocket.client.host if websocket.client else "?"
+    client = GuiClient(websocket, view, host)
+
+    gui_clients.append(client)
     logger.info(
-        f"GUI WebSocket接続: "
+        f"GUI WebSocket接続({view}): "
         f"現在{len(gui_clients)}クライアント接続中"
     )
 
     try:
-        await websocket.send_text(json.dumps({
-            "type": "is04_status",
-            "data": is04_status
-        }, ensure_ascii=False))
-        await websocket.send_text(json.dumps({
-            "type": "nmos_data",
-            "data": nmos_data
-        }, ensure_ascii=False))
-
-        # 接続直後にconnectionMapも送信
+        # 接続直後に現在の状態を送る（その画面が使うものだけ）
         from is05 import connection_map
-        await websocket.send_text(json.dumps({
-            "type": "connection_map",
-            "data": connection_map
-        }, ensure_ascii=False))
+        initial_messages = [
+            {"type": "is04_status",    "data": is04_status},
+            {"type": "nmos_data",      "data": nmos_data},
+            {"type": "connection_map", "data": connection_map},
+        ]
+        for message in initial_messages:
+            variant = _message_variant(view, message["type"])
+            if variant is None:
+                continue
+            if not await _send_to_client(
+                client, _message_text(message, variant)
+            ):
+                return   # 送れない場合は終了（finallyで除外）
 
         while True:
             await websocket.receive_text()
@@ -560,9 +790,9 @@ async def websocket_gui(websocket: WebSocket):
         logger.warning(f"GUI WebSocketエラー: {e}")
     finally:
         # どのような切断でも必ず一覧から除外する
-        _remove_gui_client(websocket)
+        _remove_gui_client(client)
         logger.info(
-            f"GUI WebSocket切断: "
+            f"GUI WebSocket切断({view}): "
             f"残り{len(gui_clients)}クライアント接続中"
         )
 

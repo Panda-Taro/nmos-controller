@@ -323,7 +323,7 @@ async function saveLayout() {
 // WebSocket
 // ==========================================
 function connectWebSocket() {
-    const ws = new WebSocket(`ws://${location.host}/ws/gui`);
+    const ws = new WebSocket(`ws://${location.host}/ws/gui?view=control`);
     ws.onopen    = () => updateStatusLed(true);
     ws.onclose   = () => {
         updateStatusLed(false);

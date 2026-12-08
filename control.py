@@ -2,6 +2,7 @@
 
 import json
 import glob
+import asyncio
 import logging
 import subprocess
 from datetime import datetime
@@ -11,6 +12,8 @@ from typing import Optional
 from fastapi import APIRouter, HTTPException, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
+
+from storage import write_json_atomic, load_json_with_recovery
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -31,13 +34,13 @@ NETPLAN_APPLY_SCRIPT = "/usr/local/bin/nmos-apply-netplan.sh"
 # ==========================================
 # ユーティリティ
 # ==========================================
+# 保存・読み込みは storage.py の安全な方式を使う
+# （途中で止まっても元のファイルが残る／壊れていたら .bak から復旧）
 def load_config() -> dict:
-    with open(CONFIG_PATH, "r", encoding="utf-8") as f:
-        return json.load(f)
+    return load_json_with_recovery(CONFIG_PATH)
 
 def save_config(config: dict):
-    with open(CONFIG_PATH, "w", encoding="utf-8") as f:
-        json.dump(config, f, indent=4, ensure_ascii=False)
+    write_json_atomic(CONFIG_PATH, config, indent=4, backup=True)
 
 def sync_registry(config: dict):
     """
@@ -62,6 +65,10 @@ def sync_registry(config: dict):
     registry["node_port"]         = rds["node_port"]
     registry["logging_port"]      = rds["logging_port"]
 
+    # ※ registry.json は RDS の Docker コンテナへファイル単体で
+    #   マウントされているため、storage.write_json_atomic()（新しい
+    #   ファイルへ差し替える方式）は使わない。差し替えるとコンテナが
+    #   古いファイルを見続けてしまうため、従来どおり同じファイルを上書きする。
     with open(registry_path, "w", encoding="utf-8") as f:
         json.dump(
             registry, f, indent=2, ensure_ascii=False
@@ -341,12 +348,10 @@ async def import_config(file: UploadFile):
                     f"必須キー '{key}' がありません"
                 )
 
-        with open(CONFIG_PATH, "w",
-                  encoding="utf-8") as f:
-            json.dump(
-                new_config, f,
-                indent=4, ensure_ascii=False
-            )
+        write_json_atomic(
+            CONFIG_PATH, new_config,
+            indent=4, backup=True
+        )
 
         return JSONResponse(content={
             "status":  "ok",
@@ -372,12 +377,10 @@ async def import_database(file: UploadFile):
         content = await file.read()
         new_db  = json.loads(content)
 
-        with open(DATABASE_PATH, "w",
-                  encoding="utf-8") as f:
-            json.dump(
-                new_db, f,
-                indent=4, ensure_ascii=False
-            )
+        write_json_atomic(
+            DATABASE_PATH, new_db,
+            indent=4, backup=True
+        )
 
         return JSONResponse(content={
             "status":  "ok",
@@ -397,6 +400,71 @@ async def import_database(file: UploadFile):
 # ==========================================
 # 【8】ログ取得（最新100件）
 # ==========================================
+def _count_log_lines(path: Path) -> int:
+    """行数を数える（1MBずつ読むのでメモリを使わない）"""
+    count = 0
+    last  = b""
+    with open(path, "rb") as f:
+        while True:
+            chunk = f.read(1024 * 1024)
+            if not chunk:
+                break
+            count += chunk.count(b"\n")
+            last = chunk[-1:]
+    # 最終行が改行で終わっていない場合も1行と数える（readlines()と同じ）
+    if last and last != b"\n":
+        count += 1
+    return count
+
+
+def _tail_log_lines(path: Path, max_lines: int) -> list[str]:
+    """ファイル末尾から max_lines 行だけ読む"""
+    if max_lines <= 0:
+        return []
+    block = 64 * 1024
+    with open(path, "rb") as f:
+        f.seek(0, 2)
+        pos  = f.tell()
+        data = b""
+        # 改行が max_lines+1 個そろうまで（＝先頭の欠けた1行を除いても
+        # max_lines 行取れるまで）末尾からさかのぼって読む
+        while pos > 0 and data.count(b"\n") <= max_lines:
+            step = min(block, pos)
+            pos -= step
+            f.seek(pos)
+            data = f.read(step) + data
+    if not data:
+        return []
+    lines = data.split(b"\n")
+    if data.endswith(b"\n"):
+        lines.pop()          # 末尾の改行の後ろの空要素
+    if pos > 0:
+        lines = lines[1:]    # 途中から読んだ先頭行は欠けているため除く
+    return [
+        l.decode("utf-8", errors="replace").rstrip()
+        for l in lines[-max_lines:]
+    ]
+
+
+def _read_latest_log_lines(
+    log_files: list[Path], want: int
+) -> tuple[list[str], int]:
+    """
+    新しいファイルから順に、最新 want 行と「読んだファイルの合計行数」を返す
+    （従来の readlines() 版と同じ結果になる）
+    """
+    collected: list[str] = []
+    total = 0
+    for log_file in log_files:
+        total += _count_log_lines(log_file)
+        need = want - len(collected)
+        if need > 0:
+            collected = _tail_log_lines(log_file, need) + collected
+        if total >= want:
+            break
+    return collected[-want:], total
+
+
 @router.get("/api/system/logs")
 async def get_logs():
     try:
@@ -423,22 +491,15 @@ async def get_logs():
 
         # 最新ファイルから100件取得
         # 足りなければ前日分も読む
-        all_lines = []
-        for log_file in log_files:
-            with open(log_file, "r",
-                      encoding="utf-8") as f:
-                lines = f.readlines()
-            all_lines = lines + all_lines
-            if len(all_lines) >= 100:
-                break
-
-        latest = [
-            l.rstrip() for l in all_lines[-100:]
-        ]
+        # （ファイル全体をメモリに読み込まず、末尾から必要な分だけ読む。
+        #   ファイル読み込みは別スレッドで行い、その間も他の処理を止めない）
+        latest, total = await asyncio.to_thread(
+            _read_latest_log_lines, log_files, 100
+        )
 
         return JSONResponse(content={
             "lines":   latest,
-            "total":   len(all_lines),
+            "total":   total,
             "showing": len(latest)
         })
 
@@ -616,12 +677,10 @@ async def system_reset():
             "rest_api_triggers":  {},
             "send_interval_ms":   100
         }
-        with open(DATABASE_PATH, "w",
-                  encoding="utf-8") as f:
-            json.dump(
-                empty_db, f,
-                indent=4, ensure_ascii=False
-            )
+        write_json_atomic(
+            DATABASE_PATH, empty_db,
+            indent=4, backup=True
+        )
         logger.info("database.json を初期化しました")
         return JSONResponse(content={
             "status":  "ok",
@@ -715,8 +774,7 @@ def ensure_contents_dir():
 
 
 def load_database() -> dict:
-    with open(DATABASE_PATH, "r", encoding="utf-8") as f:
-        return json.load(f)
+    return load_json_with_recovery(DATABASE_PATH)
 
 
 def get_all_materials(db: dict) -> dict:
@@ -820,8 +878,8 @@ async def save_program_new(req: ProgramSaveRequest):
             "connections": connections
         }
 
-        with open(file_path, "w", encoding="utf-8") as f:
-            json.dump(program_data, f, indent=2, ensure_ascii=False)
+        # 番組ファイルも途中で止まって壊れないよう安全に保存する
+        write_json_atomic(file_path, program_data, indent=2)
 
         logger.info(f"番組ファイル新規保存: {name} ({len(connections)}件)")
         return JSONResponse(content={
@@ -895,8 +953,8 @@ async def save_program_overwrite(name: str):
             "connections": connections
         }
 
-        with open(file_path, "w", encoding="utf-8") as f:
-            json.dump(program_data, f, indent=2, ensure_ascii=False)
+        # 番組ファイルも途中で止まって壊れないよう安全に保存する
+        write_json_atomic(file_path, program_data, indent=2)
 
         logger.info(f"番組ファイル上書き保存: {name} ({len(connections)}件)")
         return JSONResponse(content={
@@ -983,8 +1041,8 @@ async def import_program(file: UploadFile):
                 detail=f"「{name}」は既に存在します"
             )
 
-        with open(file_path, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2, ensure_ascii=False)
+        # 番組ファイルも途中で止まって壊れないよう安全に保存する
+        write_json_atomic(file_path, data, indent=2)
 
         logger.info(f"番組ファイルインポート: {name}")
         return JSONResponse(content={
@@ -1024,8 +1082,8 @@ async def import_program_force(file: UploadFile):
         name      = data["name"].strip()
         file_path = CONTENTS_DIR / f"{name}.json"
 
-        with open(file_path, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2, ensure_ascii=False)
+        # 番組ファイルも途中で止まって壊れないよう安全に保存する
+        write_json_atomic(file_path, data, indent=2)
 
         logger.info(f"番組ファイルインポート（上書き）: {name}")
         return JSONResponse(content={

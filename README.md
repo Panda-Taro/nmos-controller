@@ -41,9 +41,9 @@ Ubuntu Server上でsystemdサービスとして常時稼働させ、GitHubから
   一覧のみを読み直します(絞り込みや開いているタブ等は保持)。
 - ダウンロード失敗時のエラー表示などで画面が本来のページ以外に
   置き換わった場合は、そのタブを押すと本来のページを読み込み直します。
-- タブ行の右端にバージョン(例: `Ver1.2.0`)を表示します。バージョンを
+- タブ行の右端にバージョン(例: `Ver1.3.0`)を表示します。バージョンを
   上げるときは `static/gui1/index.html` の表記を書き換え、Gitにも同じ
-  名前のタグ(例: `v1.2.0`)を付けます。
+  名前のタグ(例: `v1.3.0`)を付けます。
 - GUI②(パネル画面 `/panel/{panel_id}/`)はタブレット等での単独表示用の
   ため、従来どおり別ページです。
 
@@ -80,6 +80,37 @@ TAKEモードから始まります(安全のため選択したモードは記憶
 - **接続中Sourceのハイライト**: Destinationを選択している間、そのDestinationに
   現在接続されているSourceを緑の枠で表示します。Destinationが監視する
   V/A/ANCのすべてが同じSourceと一致する場合のみ対象です(部分一致は対象外)。
+
+### 安定性のための仕組み(v1.3.0〜)
+
+- **画面への配信**: 各画面は接続時に画面の種類を名乗り(`/ws/gui?view=
+  control|node|system|panel`)、サーバーはその画面が使う情報だけを送り
+  ます(Control画面へは機器情報のIDのみ、System画面へはRDS接続状態のみ
+  等)。全端末へ同時に送り、1台あたり5秒以内に送れない端末(スリープ・
+  電波切れ等で応答しない端末)は切断します。端末側は3秒後に自動で
+  再接続します。これにより、応答しない端末が1台あっても他の端末の
+  画面更新やTAKEの応答が止まりません。
+- **機器情報の更新**: RDSからの変更通知は0.5秒ごとにまとめ、最新の
+  状態を1回だけ送ります(オンライン表示の反映は最大0.5秒遅れます)。
+  WebSocketの圧縮は使いません(圧縮処理の間、他の処理が待たされるため)。
+- **ファイルの保存**: `database.json`・`config.json`・番組ファイルは、
+  一時ファイルに書き込んでから一瞬で差し替える方式で保存します。
+  書き込み中の電源断等で途中で止まっても元のファイルが残ります。
+  `database.json` と `config.json` は保存のたびに直前の版を `*.bak` と
+  して1世代残し、起動時や読み込み時に本体が壊れていて読めない場合は
+  `*.bak` から自動で復旧します(壊れたファイルは `*.broken-日時` として
+  残し、ERRORログに記録します)。
+  なお、RDS側の `registry.json` はDockerコンテナへファイル単体で
+  マウントされているため、差し替え方式は使わず従来どおり上書きします。
+- **ログ**: 日付が変わると新しい `YYYY-MM-DD.log` に切り替えます。最後の
+  書き込みから保存期間(既定90日、`log.retention_days`)を過ぎたログは
+  起動時と日付の切り替え時に削除します。System画面のログ表示は
+  ファイルの末尾から必要な分だけを読みます。
+- **自動再起動**: systemdユニットは `Restart=always` で、どのような
+  終了でも5秒後に再起動します。自動再起動の回数は
+  `systemctl show nmos-controller -p NRestarts` で確認できます。
+- **依存パッケージ**: `requirements.txt` は本番サーバーで動作確認済みの
+  バージョンに固定しています。
 
 ## 初回デプロイ手順
 
@@ -146,12 +177,45 @@ sudo systemctl restart nmos-controller
 ラッパー)が更新された場合は、`deploy.sh` を再実行してください
 (`data/config.json` は既存があれば上書きされません)。
 
+### v1.2.0 以前から v1.3.0 への更新
+
+v1.3.0 では `requirements.txt` のバージョン固定と、systemdユニットの
+自動再起動設定(`Restart=always`)の変更を含みます。`deploy.sh` は
+再実行せず、必要な操作だけを行います。
+
+```bash
+cd ~/nmos-controller
+cp -a data ~/nmos-data-backup-$(date +%Y%m%d)     # ① data/ のバックアップ
+git pull                                            # ② 更新
+venv/bin/pip install -r requirements.txt            # ③ 稼働中と同じ版に固定（変更なしの想定）
+sudo sed -i 's/^Restart=on-failure/Restart=always/' /etc/systemd/system/nmos-controller.service
+sudo systemctl daemon-reload                        # ④ 自動再起動の設定
+sudo systemctl restart nmos-controller              # ⑤ 再起動
+```
+
+- `data/`(素材ラベル・GUIレイアウト・パネル・番組ファイル・設定)の
+  内容は変わりません。データの形式も変えていないため、v1.2.0 へ
+  そのまま戻せます。
+- 再起動中の数秒間は各画面が切断され、自動で再接続します。
+- 各端末の Ctrl+F5 はすぐでなくても構いません(古い画面のままでも
+  従来どおり動作します)。
+
+元のバージョンへ戻す場合:
+
+```bash
+cd ~/nmos-controller
+git checkout v1.2.0
+sudo systemctl restart nmos-controller
+# 再び最新へ戻すときは: git checkout main && git pull
+```
+
 ## ディレクトリ構成
 
 ```
 ~/nmos-controller/
 ├── main.py, control.py, is04.py, is05.py,
-│   materials.py, gui2.py, rest_api.py   # アプリケーション本体
+│   materials.py, gui2.py, rest_api.py,
+│   storage.py, daily_log.py             # アプリケーション本体
 ├── static/                               # WebGUI(HTML/JS/CSS)
 ├── deploy/                               # デプロイ用テンプレート
 │   ├── nmos-controller.service           # systemdユニット({{ACCOUNT_NAME}}含む)
@@ -165,8 +229,9 @@ sudo systemctl restart nmos-controller
 ├── data/                                 # ※Git管理外(deploy.shが作成)
 │   ├── config.json                       # 環境依存設定(IP/ポート等)
 │   ├── database.json                     # 素材・GUIレイアウト等の運用データ
+│   ├── *.json.bak                        # 直前の版(保存時に自動作成。下記参照)
 │   └── contents/                         # 保存された番組ファイル
-├── logs/                                 # ※Git管理外。日次ログ出力先
+├── logs/                                 # ※Git管理外。日次ログ(YYYY-MM-DD.log)出力先
 └── sdp/                                  # ※Git管理外。アップロードされたSDPファイル
 ```
 
@@ -195,6 +260,7 @@ nmos-controller` が必要)。
 | `server.host` | 本サービスのListenアドレス | `0.0.0.0`(固定でよい) |
 | `server.port` | 本サービスのListenポート | `80`(要件により固定) |
 | `log.directory` | ログ出力先 | `$HOME/nmos-controller/logs` |
+| `log.retention_days` | ログの保存期間(日)。**省略可**(省略時90日。自動追記はしない) | (なし) |
 | `nmos_rds.registry_json_path` | RDS側`registry.json`のパス | `$HOME/nmos-rds/registry.json` |
 | `nmos_rds.compose_directory` | RDSのdocker-composeディレクトリ | `$HOME/nmos-rds` |
 | `sdp.directory` | アップロードされたSDPファイルの保存先 | `$HOME/nmos-controller/sdp` |
