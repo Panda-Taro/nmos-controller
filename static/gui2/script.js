@@ -21,7 +21,7 @@ let unlockHoldTimer   = null;   // 長押し判定タイマー
 let lockTapArmed      = false;  // アンロック中のタップ（=ロック）受付中
 
 // Dest表示エリアの最大行数（これを超える分はエリア内を縦スクロール）
-const DEST_MAX_ROWS   = 3;
+const DEST_MAX_ROWS   = 2;
 
 // ==========================================
 // 初期化
@@ -589,7 +589,7 @@ function renderDests() {
 }
 
 // ==========================================
-// Dest表示エリアの高さ（最大3行）
+// Dest表示エリアの高さ（最大2行）
 // ==========================================
 function initDestScroll() {
     const scroll =
@@ -603,9 +603,9 @@ function initDestScroll() {
     updateDestScrollHeight();
 }
 
-// ボタンの実際の高さから「3行分」の高さを求め、
+// ボタンの実際の高さから「2行分」の高さを求め、
 // Dest表示エリアの最大の高さとして設定する
-// （1〜3行のときは行数に合わせて縮み、4行目以降はエリア内スクロール）
+// （1〜2行のときは行数に合わせて縮み、3行目以降はエリア内スクロール）
 function updateDestScrollHeight() {
     const scroll =
         document.querySelector('.g2-dest-scroll');
@@ -632,12 +632,12 @@ function updateDestScrollHeight() {
         + (parseFloat(listStyle.paddingBottom) || 0)
         + (parseFloat(scrollStyle.paddingBottom) || 0);
 
-    // 端数で3行ちょうどでもスクロールが出ないよう1px余裕を持たせる
+    // 端数で2行ちょうどでもスクロールが出ないよう1px余裕を持たせる
     scroll.style.maxHeight = `${Math.ceil(maxH) + 1}px`;
     updateDestMoreBelow();
 }
 
-// 下にまだDestがある（4行目以降が隠れている）ときは薄い影を出す
+// 下にまだDestがある（3行目以降が隠れている）ときは薄い影を出す
 function updateDestMoreBelow() {
     const scroll =
         document.querySelector('.g2-dest-scroll');
