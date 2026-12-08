@@ -330,12 +330,12 @@ html, body {
 }
 
 /* ==========================================
-   Destinationボタン
+   Destinationボタン（Sourceボタンと同じ大きさ）
 ========================================== */
 .g2-dest-btn {
-    width: 120px;
+    width: 108px;
     flex-shrink: 0;
-    min-height: 100px;
+    height: 72px;
     background: #2a2a2a;
     border: 2px solid #3a3a3a;
     border-radius: 8px;
@@ -367,10 +367,14 @@ html, body {
     cursor: not-allowed;
 }
 
+/* 1行目: Destination名（オレンジ）
+   2行目: 接続中のSource名（白）
+   どちらも入りきらない場合は script.js の fitDestLabels() で
+   文字を少し小さくして1行に収める */
 .g2-dest-label {
-    font-size: 12px;
+    font-size: 15.6px;
     font-weight: 700;
-    color: #e0e0e0;
+    color: #e0954a;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -378,53 +382,17 @@ html, body {
 }
 
 .g2-dest-src-label {
-    font-size: 11px;
+    font-size: 14.3px;
     font-weight: 600;
-    color: #e0954a;
+    color: #e0e0e0;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
     width: 100%;
-    min-height: 16px;
 }
 
 .g2-dest-src-label.empty {
     color: #555;
-}
-
-.g2-dest-details {
-    display: flex;
-    flex-direction: column;
-    gap: 1px;
-    width: 100%;
-    margin-top: 2px;
-}
-
-.g2-dest-detail-row {
-    font-size: 9px;
-    color: #555;
-    display: flex;
-    gap: 3px;
-    white-space: nowrap;
-    overflow: hidden;
-}
-
-.g2-detail-key {
-    color: #444;
-    font-weight: 700;
-    flex-shrink: 0;
-    width: 22px;
-}
-
-.g2-detail-val {
-    color: #555;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    flex: 1;
-}
-
-.g2-detail-val.none {
-    color: #3a3a3a;
 }
 
 /* ==========================================
@@ -469,8 +437,8 @@ html, body {
    Sourceボタン（Destと同じ形・固定幅）
 ========================================== */
 .g2-src-btn {
-    width: 120px;
-    height: 80px;
+    width: 108px;
+    height: 72px;
     flex-shrink: 0;
     flex-grow: 0;
     background: #2a2a2a;
@@ -481,7 +449,7 @@ html, body {
     display: flex;
     flex-direction: column;
     align-items: flex-start;
-    justify-content: space-between;
+    justify-content: flex-start;
     transition: border-color 0.15s,
                 background 0.15s;
     text-align: left;
@@ -505,46 +473,19 @@ html, body {
     background: #22312c;
 }
 
+/* Source名（緑）。長い名前は2行まで折り返す */
 .g2-src-label {
-    font-size: 13px;
+    font-size: 16.9px;
     font-weight: 700;
-    color: #e0e0e0;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    width: 100%;
-}
-
-.g2-src-badges {
-    display: flex;
-    gap: 4px;
-    flex-wrap: wrap;
-}
-
-/* ==========================================
-   バッジ（V / A / ANC）
-========================================== */
-.g2-badge {
-    font-size: 9px;
-    font-weight: 700;
-    padding: 2px 5px;
-    border-radius: 3px;
-    background: #3a3a3a;
-    color: #888;
-    border: 1px solid #555;
-    line-height: 1.2;
-}
-
-.g2-badge.active {
-    background: #1a3a30;
     color: #4ec9b0;
-    border-color: #4ec9b0;
-}
-
-.g2-badge.grayed {
-    background: #2a2a2a;
-    color: #444;
-    border-color: #333;
+    line-height: 1.25;
+    white-space: normal;
+    word-break: break-all;
+    overflow: hidden;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    width: 100%;
 }
 
 /* ==========================================

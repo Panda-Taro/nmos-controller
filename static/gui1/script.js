@@ -851,10 +851,6 @@ function buildCard(m, cardIdx, pane, paneKey, rowIdx) {
         if (conn?.status === 'error') card.classList.add('conn-error');
     }
 
-    const badge = def
-        ? `<div class="format-badge ${def.badgeCls}">${def.badgeText}</div>`
-        : '';
-
     let connHtml = '';
     if (pane === 'dest') {
         const conn = connectionMap[m.resource_id];
@@ -873,7 +869,6 @@ function buildCard(m, cardIdx, pane, paneKey, rowIdx) {
                    status === 'rds-off' ? 'RDS切断' : 'Offline';
 
     card.innerHTML = `
-        <div class="card-top">${badge}</div>
         <div class="card-label">${escapeHtml(m.label)}</div>
         <div class="card-bottom">
             ${connHtml}

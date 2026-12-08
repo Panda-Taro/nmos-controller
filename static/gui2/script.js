@@ -16,12 +16,15 @@ let sourceSortable      = null;
 let layoutEditSnapshot  = null;   // キャンセル用の元の並び順
 
 // ロック解除（長押し）
-const UNLOCK_HOLD_MS  = 2000;   // 長押しでロック解除するまでの時間
+const UNLOCK_HOLD_MS  = 1000;   // 長押しでロック解除するまでの時間
 let unlockHoldTimer   = null;   // 長押し判定タイマー
 let lockTapArmed      = false;  // アンロック中のタップ（=ロック）受付中
 
 // Dest表示エリアの最大行数（これを超える分はエリア内を縦スクロール）
 const DEST_MAX_ROWS   = 2;
+
+// Destラベルを1行に収めるために縮める文字の大きさの下限（px）
+const DEST_LABEL_MIN_PX = 10;
 
 // ==========================================
 // 初期化
@@ -144,7 +147,7 @@ function setWsLed(connected) {
 
 // ==========================================
 // ロック機能
-//   ロック中   : 枠を2秒長押しで解除（押している間、左から緑が満ちる。
+//   ロック中   : 枠を1秒長押しで解除（押している間、左から緑が満ちる。
 //                途中で離す・指が枠の外へずれると中止）
 //   アンロック中: 枠をタップでロック
 // ==========================================
@@ -207,7 +210,7 @@ function onLockPointerMove(e) {
 }
 
 function onLockPointerUp(e) {
-    // 2秒経過前に離した → 解除しない
+    // 1秒経過前に離した → 解除しない
     cancelUnlockHold();
 
     if (lockTapArmed) {
@@ -363,10 +366,6 @@ function renderSources() {
     const sources =
         panelData.sources || [];
 
-    // 選択中Destの"none"カテゴリを特定
-    const noneCategories =
-        getNoneCategories();
-
     // 選択中Destに現在接続されているSource
     const highlightedIds =
         getHighlightedSourceIds();
@@ -385,52 +384,6 @@ function renderSources() {
         labelEl.textContent = src.label;
         btn.appendChild(labelEl);
 
-        // バッジ
-        const badgesEl =
-            document.createElement('div');
-        badgesEl.className = 'g2-src-badges';
-
-        const badgeDefs = [
-            {
-                key: 'video_sender_id',
-                cat: 'video',
-                label: 'V'
-            },
-            {
-                key: 'audio_sender_id',
-                cat: 'audio',
-                label: 'A'
-            },
-            {
-                key: 'anc_sender_id',
-                cat: 'anc',
-                label: 'ANC'
-            }
-        ];
-
-        badgeDefs.forEach(def => {
-            const val = src[def.key];
-            if (!val || val === 'leave')
-                return;
-
-            const badge =
-                document.createElement('span');
-            badge.className = 'g2-badge';
-            badge.textContent = def.label;
-
-            // Dest選択中かつnoneカテゴリなら
-            // グレーアウト
-            if (selectedDestId &&
-                noneCategories.has(def.cat)) {
-                badge.classList.add('grayed');
-            } else {
-                badge.classList.add('active');
-            }
-            badgesEl.appendChild(badge);
-        });
-
-        btn.appendChild(badgesEl);
-
         // ロック中スタイル
         if (isLocked) {
             btn.classList.add('locked');
@@ -446,25 +399,6 @@ function renderSources() {
         );
         list.appendChild(btn);
     });
-}
-
-function getNoneCategories() {
-    const result = new Set();
-    if (!selectedDestId || !panelData) {
-        return result;
-    }
-    const dest = panelData.destinations
-        .find(d => d.id === selectedDestId);
-    if (!dest) return result;
-
-    if (dest.video_receiver_id === 'none')
-        result.add('video');
-    if (dest.audio_receiver_id === 'none')
-        result.add('audio');
-    if (dest.anc_receiver_id   === 'none')
-        result.add('anc');
-
-    return result;
 }
 
 // ==========================================
@@ -517,67 +451,6 @@ function renderDests() {
         }
         btn.appendChild(srcLabelEl);
 
-        // 行3〜5: V/A/ANC 素材ラベル（小）
-        const detailsEl =
-            document.createElement('div');
-        detailsEl.className =
-            'g2-dest-details';
-
-        const detailDefs = [
-            {
-                key: 'video_receiver_id',
-                label: 'v'
-            },
-            {
-                key: 'audio_receiver_id',
-                label: 'a'
-            },
-            {
-                key: 'anc_receiver_id',
-                label: 'anc'
-            }
-        ];
-
-        detailDefs.forEach(def => {
-            const row =
-                document.createElement('div');
-            row.className =
-                'g2-dest-detail-row';
-
-            const keyEl =
-                document.createElement('span');
-            keyEl.className = 'g2-detail-key';
-            keyEl.textContent = def.label + ':';
-
-            const valEl =
-                document.createElement('span');
-            valEl.className = 'g2-detail-val';
-
-            const rid = dest[def.key];
-            if (!rid || rid === 'none') {
-                valEl.classList.add('none');
-                valEl.textContent = '──';
-            } else {
-                const cm =
-                    connectionMap[rid];
-                if (cm &&
-                    cm.sender_resource_id) {
-                    valEl.textContent =
-                        cm.sender_label
-                        || cm.sender_resource_id;
-                } else {
-                    valEl.classList.add('none');
-                    valEl.textContent = '──';
-                }
-            }
-
-            row.appendChild(keyEl);
-            row.appendChild(valEl);
-            detailsEl.appendChild(row);
-        });
-
-        btn.appendChild(detailsEl);
-
         btn.addEventListener(
             'click',
             (e) => onSelectDest(e, dest)
@@ -585,7 +458,26 @@ function renderDests() {
         list.appendChild(btn);
     });
 
+    fitDestLabels(list);
     updateDestScrollHeight();
+}
+
+// Destボタンのラベルが1行に入りきらない場合だけ、
+// 入りきるまで文字を少しずつ小さくする（下限 DEST_LABEL_MIN_PX）
+function fitDestLabels(list) {
+    list.querySelectorAll(
+        '.g2-dest-label, .g2-dest-src-label'
+    ).forEach(el => {
+        el.style.fontSize = '';
+        let size = parseFloat(
+            getComputedStyle(el).fontSize);
+        while (el.scrollWidth > el.clientWidth &&
+               size > DEST_LABEL_MIN_PX) {
+            size = Math.max(
+                size - 0.5, DEST_LABEL_MIN_PX);
+            el.style.fontSize = `${size}px`;
+        }
+    });
 }
 
 // ==========================================

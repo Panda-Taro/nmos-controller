@@ -422,6 +422,22 @@ body {
     flex: 1;
 }
 
+/* 種別が分かるよう背景にごく薄い色を付ける
+   VIDEO=緑 / AUDIO=オレンジ / ANCILLARY=紫 */
+.sub-pane.video1,
+.sub-pane.video2 {
+    background: rgba(78,201,176,0.06);
+}
+
+.sub-pane.audio1,
+.sub-pane.audio2 {
+    background: rgba(224,149,74,0.06);
+}
+
+.sub-pane.ancillary {
+    background: rgba(197,134,192,0.07);
+}
+
 /* ==========================================
    サブペインラベル（ヘッダー）
 ========================================== */
@@ -590,7 +606,8 @@ body.size-small {
     padding: 5px 6px 4px;
     display: flex;
     flex-direction: column;
-    justify-content: space-between;
+    justify-content: center;
+    gap: 2px;
     cursor: pointer;
     transition: background 0.15s, border-color 0.15s,
                 opacity 0.15s, transform 0.1s,
@@ -658,57 +675,6 @@ body.size-small {
 /* ==========================================
    カード内レイアウト
 ========================================== */
-.card-top {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    flex-shrink: 0;
-}
-
-.format-badge {
-    width:  var(--badge-size);
-    height: var(--badge-size);
-    border-radius: 3px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    font-size: var(--card-fs-xs);
-    font-weight: 700;
-    flex-shrink: 0;
-    transition: width 0.15s, height 0.15s,
-                font-size 0.15s;
-}
-
-.badge-video1 {
-    background: #1a472a;
-    color: #4ec9b0;
-    border: 1px solid #2d6a3f;
-}
-
-.badge-video2 {
-    background: #0f2e1a;
-    color: #3aaa90;
-    border: 1px solid #1a4a2a;
-}
-
-.badge-audio1 {
-    background: #472a1a;
-    color: #ce9178;
-    border: 1px solid #6a3d2d;
-}
-
-.badge-audio2 {
-    background: #2e1a0f;
-    color: #aa7858;
-    border: 1px solid #4a2a1a;
-}
-
-.badge-ancillary {
-    background: #2a1a47;
-    color: #c586c0;
-    border: 1px solid #3d2d6a;
-}
-
 .card-label {
     font-size: var(--card-fs);
     font-weight: 600;
