@@ -51,6 +51,12 @@ let currentCardSize = 'medium';
 // SortableJSインスタンス管理
 let sortableInstances = {};
 
+// レイアウト変更モード（v1.6.0）
+//   変更中だけボタンの並べ替え・新しい行の作成ができる
+//   変更中はボタンを押しても選択・TAKE・Directは行わない
+// 記憶せず、画面を開くたびにふだんのモードから始める
+let layoutEditMode = false;
+
 // 操作モード
 //   'take'   : Source/Destを選択後、TAKEボタンで実行（従来動作）
 //   'direct' : Source/Destの両方が揃った時点で即実行
@@ -457,6 +463,7 @@ function isDirectLocked() {
 }
 
 function selectSource(material, paneKey) {
+    if (layoutEditMode) return;
     if (isDirectLocked()) return;
     if (selectedSource &&
         selectedSource.material.resource_id === material.resource_id) {
@@ -470,6 +477,7 @@ function selectSource(material, paneKey) {
 }
 
 function selectDest(material, paneKey) {
+    if (layoutEditMode) return;
     if (isDirectLocked()) return;
     if (selectedDest &&
         selectedDest.material.resource_id === material.resource_id) {
@@ -494,6 +502,34 @@ function getConnectedSourceId() {
     const conn = connectionMap[selectedDest.material.resource_id];
     if (!conn || conn.status !== 'connected') return null;
     return conn.sender_resource_id || null;
+}
+
+// ==========================================
+// レイアウト変更モード
+// ==========================================
+function toggleLayoutEditMode() {
+    setLayoutEditMode(!layoutEditMode);
+}
+
+function setLayoutEditMode(on) {
+    on = !!on;
+    if (on === layoutEditMode) return;
+    // Directで実行中は切り替えない
+    if (on && directBusy) return;
+    layoutEditMode = on;
+
+    document.body.classList.toggle('layout-editing', on);
+    document.getElementById('layout-edit-btn')
+        ?.classList.toggle('active', on);
+
+    if (!on) {
+        destroySortablesForPane('source');
+        destroySortablesForPane('dest');
+    }
+    // 変更の開始・終了とも選択は解除する
+    // （描き直し後、変更中ならSortableが作られる）
+    closeContextMenu();
+    clearSelection();
 }
 
 function clearSelection() {
@@ -560,6 +596,7 @@ async function executeDirectTake() {
 function setupPaneBlankClick() {
     ['pane-source', 'pane-dest'].forEach(id => {
         document.getElementById(id)?.addEventListener('click', (e) => {
+            if (layoutEditMode) return;
             if (operationMode !== 'direct' || isDirectLocked()) return;
             if (e.target.closest('.material-card')) return;
             if (isDragClick()) return;
@@ -605,10 +642,12 @@ function updateTakeButton() {
     if (!btn) return;
     const isDirect = operationMode === 'direct';
     btn.classList.toggle('ready',
-        !isDirect && !!(selectedSource && selectedDest));
-    // Directモード中はTAKEボタンを押せない（グレー表示）
-    btn.classList.toggle('direct-disabled', isDirect);
-    btn.disabled = isDirect;
+        !isDirect && !layoutEditMode
+        && !!(selectedSource && selectedDest));
+    // Directモード中・レイアウト変更中はTAKEボタンを押せない（グレー表示）
+    const disabled = isDirect || layoutEditMode;
+    btn.classList.toggle('direct-disabled', disabled);
+    btn.disabled = disabled;
 }
 
 async function requestTake(srcId, dstId) {
@@ -631,6 +670,7 @@ async function requestTake(srcId, dstId) {
 }
 
 async function onTake() {
+    if (layoutEditMode) return;
     if (operationMode !== 'take') return;
     if (!selectedSource || !selectedDest) return;
     const srcId = selectedSource.material.resource_id;
@@ -650,10 +690,12 @@ async function onTake() {
 
 function updateLeaveButton() {
     document.getElementById('btn-leave')
-        ?.classList.toggle('ready', !!selectedDest);
+        ?.classList.toggle('ready',
+            !!selectedDest && !layoutEditMode);
 }
 
 async function onLeave() {
+    if (layoutEditMode) return;
     if (!selectedDest) return;
     const dstId = selectedDest.material.resource_id;
     const btn = document.getElementById('btn-leave');
@@ -880,6 +922,8 @@ function buildCard(m, cardIdx, pane, paneKey, rowIdx) {
 
     card.addEventListener('click', (e) => {
         if (e.defaultPrevented) return;
+        // レイアウト変更中はボタンを押しても何もしない
+        if (layoutEditMode) return;
         // 並べ替えドラッグ直後のclickは選択/TAKEとして扱わない
         if (isDragClick()) return;
         closeContextMenu();
@@ -933,6 +977,10 @@ function destroySortablesForPane(pane) {
 }
 
 function initSortablesForPane(pane) {
+    // 並べ替えはレイアウト変更中だけ
+    if (!layoutEditMode) return;
+    // 描き直しの間に作られた古いインスタンスが残らないようにする
+    destroySortablesForPane(pane);
     const materials = pane === 'source' ? sourceMaterials : destMaterials;
     const paneKeys = ['video1','video2','audio1','audio2','ancillary'];
 

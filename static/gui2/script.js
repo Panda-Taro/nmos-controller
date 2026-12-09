@@ -117,8 +117,12 @@ function connectWebSocket() {
             const msg = JSON.parse(e.data);
             if (msg.type === 'connection_map') {
                 connectionMap = msg.data || {};
-                renderDests();
-                renderSources();
+                // レイアウト変更中は並べ替え途中の画面を
+                // 描き直さない（保存・キャンセル時に描き直す）
+                if (!layoutEditMode) {
+                    renderDests();
+                    renderSources();
+                }
             } else if (
                 msg.type === 'gui2_panel_layout_updated'
                 && panelData
@@ -341,6 +345,8 @@ function applyLock(locked) {
 // onDestListClick を差し替え
 // （背景タップで選択解除）
 function onDestListClick(e) {
+    // レイアウト変更中は並べ替え途中の画面を描き直さない
+    if (layoutEditMode) return;
     if (!e.target.closest('.g2-dest-btn')) {
         selectedDestId = null;
         renderDests();
@@ -371,7 +377,12 @@ function renderSources() {
         getHighlightedSourceIds();
 
     list.innerHTML = '';
-    sources.forEach(src => {
+    sources.forEach((src, i) => {
+        if (isBreakItem(src)) {
+            list.appendChild(
+                buildBreakEl(src, sources, i));
+            return;
+        }
         const btn =
             document.createElement('button');
         btn.className = 'g2-src-btn';
@@ -414,7 +425,12 @@ function renderDests() {
         panelData.destinations || [];
 
     list.innerHTML = '';
-    dests.forEach(dest => {
+    dests.forEach((dest, i) => {
+        if (isBreakItem(dest)) {
+            list.appendChild(
+                buildBreakEl(dest, dests, i));
+            return;
+        }
         const btn =
             document.createElement('button');
         btn.className = 'g2-dest-btn';
@@ -460,6 +476,34 @@ function renderDests() {
 
     fitDestLabels(list);
     updateDestScrollHeight();
+}
+
+// ==========================================
+// 改行（v1.6.0）
+// ==========================================
+function isBreakItem(item) {
+    return !!item && item.type === 'break';
+}
+
+// 改行の要素を作る。先頭の改行や、改行の直後の改行は
+// 空いた行（spacer）として高さを持たせる
+function buildBreakEl(item, items, index) {
+    const el = createBreakEl(item?.id);
+    if (index === 0 || isBreakItem(items[index - 1])) {
+        el.classList.add('spacer');
+    }
+    return el;
+}
+
+function createBreakEl(id) {
+    const el = document.createElement('div');
+    el.className = 'g2-break';
+    if (id) el.dataset.breakId = id;
+    el.innerHTML =
+        '<span class="g2-break-tag">↵ 改行</span>'
+        + '<button type="button" class="g2-break-del"'
+        + ' title="改行を削除">×</button>';
+    return el;
 }
 
 // Destボタンのラベルが1行に入りきらない場合だけ、
@@ -514,12 +558,13 @@ function updateDestScrollHeight() {
 
     const listStyle   = getComputedStyle(list);
     const scrollStyle = getComputedStyle(scroll);
-    const rowGap = parseFloat(listStyle.rowGap) || 0;
-    const btnH   = btn.getBoundingClientRect().height;
+    // 行の間隔はボタンの下余白で取っている
+    const rowH =
+        btn.getBoundingClientRect().height
+        + (parseFloat(getComputedStyle(btn).marginBottom) || 0);
 
     const maxH =
-        btnH * DEST_MAX_ROWS
-        + rowGap * (DEST_MAX_ROWS - 1)
+        rowH * DEST_MAX_ROWS
         + (parseFloat(listStyle.paddingTop)    || 0)
         + (parseFloat(listStyle.paddingBottom) || 0)
         + (parseFloat(scrollStyle.paddingBottom) || 0);
@@ -918,19 +963,51 @@ function enterLayoutEditMode() {
     const sourceList = document.getElementById('g2-source-list');
 
     if (destList && window.Sortable) {
-        destSortable = Sortable.create(destList, {
-            animation:  150,
-            ghostClass: 'g2-sortable-ghost',
-            dragClass:  'g2-sortable-drag'
-        });
+        destSortable = createLayoutSortable(
+            destList, 'g2-dest-break-palette', 'g2-dest');
     }
     if (sourceList && window.Sortable) {
-        sourceSortable = Sortable.create(sourceList, {
-            animation:  150,
-            ghostClass: 'g2-sortable-ghost',
-            dragClass:  'g2-sortable-drag'
-        });
+        sourceSortable = createLayoutSortable(
+            sourceList, 'g2-source-break-palette', 'g2-source');
     }
+}
+
+// 並べ替え用のSortableを作る。見出し横の「↵ 改行」つまみは
+// 複製してリストへドラッグでき、置いた位置に改行が入る
+function createLayoutSortable(list, paletteId, group) {
+    const palette = document.getElementById(paletteId);
+    const paletteSortable = palette
+        ? Sortable.create(palette, {
+            group:     { name: group, pull: 'clone', put: false },
+            sort:      false,
+            draggable: '.g2-break-chip',
+            animation: 150
+        })
+        : null;
+
+    const listSortable = Sortable.create(list, {
+        group:      { name: group, pull: false, put: true },
+        animation:  150,
+        ghostClass: 'g2-sortable-ghost',
+        dragClass:  'g2-sortable-drag',
+        // ×ボタンはドラッグせず、押したら改行を削除する
+        filter:     '.g2-break-del',
+        preventOnFilter: true,
+        onFilter: (evt) => {
+            evt.item?.remove();
+        },
+        onAdd: (evt) => {
+            // 置かれたつまみを改行の要素に差し替える
+            evt.item.replaceWith(createBreakEl(null));
+        }
+    });
+
+    return {
+        destroy() {
+            paletteSortable?.destroy();
+            listSortable.destroy();
+        }
+    };
 }
 
 function exitLayoutEditUI() {
@@ -989,12 +1066,22 @@ async function saveLayout() {
         (panelData.sources || []).map(s => [s.id, s])
     );
 
+    // 改行はDOM上の位置どおりに入れる（新しい改行はIDなし→サーバで採番）
+    const breakItem = (el) =>
+        el.dataset.breakId
+            ? { id: el.dataset.breakId, type: 'break' }
+            : { type: 'break' };
+
     const newDestinations = Array.from(destList?.children || [])
-        .map(el => destMap.get(el.dataset.destId))
+        .map(el => el.classList.contains('g2-break')
+            ? breakItem(el)
+            : destMap.get(el.dataset.destId))
         .filter(Boolean);
 
     const newSources = Array.from(sourceList?.children || [])
-        .map(el => sourceMap.get(el.dataset.srcId))
+        .map(el => el.classList.contains('g2-break')
+            ? breakItem(el)
+            : sourceMap.get(el.dataset.srcId))
         .filter(Boolean);
 
     try {

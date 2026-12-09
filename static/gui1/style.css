@@ -1156,3 +1156,27 @@ body.direct-busy,
 body.direct-busy .material-card {
     cursor: progress;
 }
+
+/* ==========================================
+   レイアウト変更モード（v1.6.0）
+========================================== */
+.layout-edit-btn.active {
+    background: #3a2e12;
+    color: #f0b44a;
+    border-color: #f0b44a;
+}
+
+/* 新しい行を作るドロップゾーンはレイアウト変更中だけ表示 */
+body:not(.layout-editing) .row-drop-zone {
+    display: none;
+}
+
+/* レイアウト変更中: ペインを点線枠で囲み、ボタンはつかんで動かせる表示にする */
+body.layout-editing .pane {
+    outline: 2px dashed #f0b44a;
+    outline-offset: -2px;
+}
+
+body.layout-editing .material-card {
+    cursor: grab;
+}

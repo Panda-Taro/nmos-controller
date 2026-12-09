@@ -1163,13 +1163,17 @@ async function openPanelEditModal(panelId) {
             document.getElementById('gui2-sources-list');
         srcList.innerHTML = '';
         for (const src of (panel.sources || []))
-            srcList.appendChild(createSourceRow(src));
+            srcList.appendChild(isBreakItem(src)
+                ? createBreakRow('gui2-sources-list')
+                : createSourceRow(src));
 
         const dstList =
             document.getElementById('gui2-dests-list');
         dstList.innerHTML = '';
         for (const dst of (panel.destinations || []))
-            dstList.appendChild(createDestRow(dst));
+            dstList.appendChild(isBreakItem(dst)
+                ? createBreakRow('gui2-dests-list')
+                : createDestRow(dst));
 
         document.getElementById('gui2-panel-modal')
             .classList.add('open');
@@ -1248,6 +1252,7 @@ function createSourceRow(data = null) {
     </div>`;
 
     initItemRowDrag(row, 'gui2-sources-list');
+    upgradeItemSelects(row);
     return row;
 }
 
@@ -1312,8 +1317,193 @@ function createDestRow(data = null) {
     </div>`;
 
     initItemRowDrag(row, 'gui2-dests-list');
+    upgradeItemSelects(row);
     return row;
 }
+
+// ==========================================
+// 改行の行（v1.6.0）
+// オペレータGUIのボタン配置で改行する位置
+// ==========================================
+function isBreakItem(item) {
+    return !!item && item.type === 'break';
+}
+
+function createBreakRow(listId) {
+    const row     = document.createElement('div');
+    row.className = 'gui2-item-row gui2-break-row';
+    row.draggable = true;
+    row.dataset.type = 'break';
+    row.innerHTML = `
+    <span class="gui2-item-drag"
+          title="ドラッグで並び替え">⠿</span>
+    <div class="gui2-break-line"><span>↵ 改行</span></div>
+    <div class="gui2-item-delete">
+        <button class="btn-icon danger"
+            onclick="removeItemRow(this)">🗑</button>
+    </div>`;
+    initItemRowDrag(row, listId);
+    return row;
+}
+
+function addBreakRow(listId) {
+    document.getElementById(listId)
+        .appendChild(createBreakRow(listId));
+}
+
+// ==========================================
+// 素材の選択欄（文字で絞り込み・v1.6.0）
+// 元の <select> は隠して値の保持に使い、
+// 入力欄＋候補一覧で選ぶ
+// ==========================================
+
+// 大文字・小文字を区別せず、スペースで区切った語を
+// すべて含むときに一致とする
+function matchFilterTerms(label, query) {
+    const text = String(label).toLowerCase();
+    return String(query).toLowerCase()
+        .split(/\s+/).filter(Boolean)
+        .every(w => text.includes(w));
+}
+
+function upgradeItemSelects(root) {
+    root.querySelectorAll('select.gui2-item-select')
+        .forEach(createFilterCombo);
+}
+
+function createFilterCombo(sel) {
+    const box = document.createElement('div');
+    box.className = 'gui2-combo';
+
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.className = 'gui2-item-select gui2-combo-input';
+    input.placeholder = '文字を入力して絞り込み';
+    input.autocomplete = 'off';
+
+    const list = document.createElement('div');
+    list.className = 'gui2-combo-list';
+
+    const current = () => sel.options[sel.selectedIndex];
+    const showCurrent = () => {
+        input.value = current()?.textContent || '';
+    };
+    let activeIdx = -1;
+    let filtered  = false;   // 文字を入力して絞り込んでいる間だけtrue
+
+    const pick = (value) => {
+        sel.value = value;
+        showCurrent();
+        close();
+    };
+    const items = () =>
+        [...list.querySelectorAll('.gui2-combo-item')];
+    const setActive = (idx) => {
+        const all = items();
+        if (!all.length) return;
+        activeIdx = Math.max(0, Math.min(idx, all.length - 1));
+        all.forEach((el, i) =>
+            el.classList.toggle('active', i === activeIdx));
+        all[activeIdx].scrollIntoView({ block: 'nearest' });
+    };
+    // 先頭（Leave / None）は常に候補に残す
+    const draw = (query) => {
+        const opts = [...sel.options].filter((o, i) =>
+            i === 0 || !query ||
+            matchFilterTerms(o.textContent, query));
+        list.innerHTML = opts.map(o =>
+            `<div class="gui2-combo-item`
+            + `${o.selected ? ' selected' : ''}`
+            + `${o.index === 0 ? ' special' : ''}"`
+            + ` data-v="${escAttr(o.value)}">`
+            + `${escHtml(o.textContent)}</div>`
+        ).join('')
+            + (opts.length === 1 && query
+                ? '<div class="gui2-combo-empty">'
+                  + '一致する素材がありません</div>'
+                : '');
+        items().forEach(el => {
+            el.addEventListener('mousedown', e => {
+                e.preventDefault();
+                pick(el.dataset.v);
+            });
+        });
+        activeIdx = -1;
+        filtered  = !!query.trim();
+    };
+    // 候補一覧は編集画面のスクロール枠に切られないよう
+    // 画面に対して位置を決める（下に入りきらなければ上に開く）
+    const place = () => {
+        const r = input.getBoundingClientRect();
+        list.style.left  = `${r.left}px`;
+        list.style.width = `${r.width}px`;
+        const h = list.offsetHeight;
+        const below = window.innerHeight - r.bottom - 2;
+        list.style.top = (h > below && r.top > below)
+            ? `${Math.max(0, r.top - 2 - h)}px`
+            : `${r.bottom + 2}px`;
+    };
+    const open = (query) => {
+        draw(query);
+        box.classList.add('open');
+        place();
+    };
+    const close = () => {
+        box.classList.remove('open');
+    };
+
+    input.addEventListener('focus', () => {
+        input.select();
+        open('');
+    });
+    input.addEventListener('input', () => open(input.value));
+    input.addEventListener('keydown', e => {
+        if (e.key === 'ArrowDown') {
+            e.preventDefault();
+            if (!box.classList.contains('open')) open('');
+            setActive(activeIdx + 1);
+        } else if (e.key === 'ArrowUp') {
+            e.preventDefault();
+            setActive(activeIdx - 1);
+        } else if (e.key === 'Enter') {
+            e.preventDefault();
+            if (!box.classList.contains('open')) return;
+            const all = items();
+            // 未選択なら、絞り込みで残った最初の素材を選ぶ
+            // （文字を入れていないときは今の選択のまま閉じる）
+            const target = all[activeIdx]
+                || (filtered && all.find(el =>
+                    !el.classList.contains('special')))
+                || null;
+            if (target) pick(target.dataset.v);
+            else if (!filtered) close();
+        } else if (e.key === 'Escape') {
+            e.preventDefault();
+            e.stopPropagation();
+            showCurrent();
+            close();
+        }
+    });
+    // 選ばずに離れたら元の選択に戻す
+    input.addEventListener('blur', () => {
+        close();
+        showCurrent();
+    });
+
+    showCurrent();
+    sel.style.display = 'none';
+    sel.parentNode.insertBefore(box, sel);
+    box.appendChild(input);
+    box.appendChild(list);
+    box.appendChild(sel);
+    box._place = place;
+}
+
+// 編集画面をスクロールしたら、開いている候補一覧の位置を合わせる
+document.addEventListener('scroll', () => {
+    document.querySelectorAll('.gui2-combo.open')
+        .forEach(box => box._place?.());
+}, true);
 
 function removeItemRow(btn) {
     btn.closest('.gui2-item-row').remove();
@@ -1388,6 +1578,10 @@ async function savePanel() {
     document.querySelectorAll(
         '#gui2-sources-list .gui2-item-row'
     ).forEach(row => {
+        if (row.dataset.type === 'break') {
+            sources.push({ type: 'break' });
+            return;
+        }
         sources.push({
             label:           row.querySelector(
                 '.gui2-item-label-input')?.value.trim() || '',
@@ -1404,6 +1598,10 @@ async function savePanel() {
     document.querySelectorAll(
         '#gui2-dests-list .gui2-item-row'
     ).forEach(row => {
+        if (row.dataset.type === 'break') {
+            destinations.push({ type: 'break' });
+            return;
+        }
         destinations.push({
             label:             row.querySelector(
                 '.gui2-item-label-input')?.value.trim() || '',

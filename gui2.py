@@ -7,7 +7,7 @@ from fastapi.responses import (
     JSONResponse, FileResponse
 )
 from pydantic import BaseModel
-from typing import Optional
+from typing import Literal, Optional, Union
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
@@ -35,16 +35,25 @@ class DestItem(BaseModel):
     audio_receiver_id:   str  # "none" or resource_id
     anc_receiver_id:     str  # "none" or resource_id
 
+class BreakItem(BaseModel):
+    """オペレータGUIのボタン配置の改行（v1.6.0）"""
+    id:   Optional[str] = None
+    type: Literal["break"]
+
+# 改行は {"type": "break"} の行として素材の行と同じ並びに入れる
+SourceEntry = Union[BreakItem, SourceItem]
+DestEntry   = Union[BreakItem, DestItem]
+
 class PanelCreate(BaseModel):
     panel_id:     str
     display_name: str
-    sources:      list[SourceItem]  = []
-    destinations: list[DestItem]    = []
+    sources:      list[SourceEntry]  = []
+    destinations: list[DestEntry]    = []
 
 class PanelUpdate(BaseModel):
-    display_name: Optional[str]          = None
-    sources:      Optional[list[SourceItem]]  = None
-    destinations: Optional[list[DestItem]]    = None
+    display_name: Optional[str]              = None
+    sources:      Optional[list[SourceEntry]] = None
+    destinations: Optional[list[DestEntry]]   = None
 
 class ReorderRequest(BaseModel):
     panel_ids: list[str]  # 新しい順番のIDリスト
@@ -123,6 +132,14 @@ def ensure_item_ids(
             item["id"] = str(uuid.uuid4())
     return items
 
+def count_items(items: list) -> int:
+    """改行を除いた Source/Dest の件数"""
+    return sum(
+        1 for item in items
+        if not (isinstance(item, dict)
+                and item.get("type") == "break")
+    )
+
 # ==========================================
 # 【ルーター】GET /panel/{panel_id}
 # ==========================================
@@ -177,9 +194,9 @@ async def get_panels():
                 "display_name", pid),
             "order":        panel.get("order", i),
             "order_number": str(i + 1).zfill(2),
-            "source_count": len(
+            "source_count": count_items(
                 panel.get("sources", [])),
-            "dest_count":   len(
+            "dest_count":   count_items(
                 panel.get("destinations", []))
         })
 

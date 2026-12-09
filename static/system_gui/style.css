@@ -1476,3 +1476,87 @@ body {
 .embedded .header-logo {
     display: none;
 }
+
+/* ==========================================
+   オペレータGUI編集: 改行の行（v1.6.0）
+========================================== */
+.gui2-break-row {
+    padding-top: 4px;
+    padding-bottom: 4px;
+    align-items: center;
+}
+
+.gui2-break-line {
+    flex: 1;
+    border-top: 2px dashed #666;
+    position: relative;
+    height: 0;
+    margin: 0 4px;
+}
+
+.gui2-break-line span {
+    position: absolute;
+    left: 50%;
+    top: -9px;
+    transform: translateX(-50%);
+    background: #252526;
+    padding: 0 8px;
+    font-size: 11px;
+    font-weight: 700;
+    color: #aaa;
+}
+
+/* ==========================================
+   オペレータGUI編集: 文字で絞り込める選択欄（v1.6.0）
+========================================== */
+.gui2-combo {
+    position: relative;
+}
+
+.gui2-combo-input {
+    cursor: text;
+}
+
+/* 候補の一覧は、編集画面のスクロール枠に切られないよう画面に対して表示する */
+.gui2-combo-list {
+    display: none;
+    position: fixed;
+    z-index: 3000;
+    max-height: 220px;
+    overflow-y: auto;
+    background: #252526;
+    border: 1px solid #4ec9b0;
+    border-radius: 3px;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.5);
+}
+
+.gui2-combo.open .gui2-combo-list {
+    display: block;
+}
+
+.gui2-combo-item {
+    padding: 4px 8px;
+    font-size: 11px;
+    color: #d4d4d4;
+    cursor: pointer;
+}
+
+.gui2-combo-item:hover,
+.gui2-combo-item.active {
+    background: #2f3f3a;
+}
+
+.gui2-combo-item.selected {
+    color: #4ec9b0;
+    font-weight: 700;
+}
+
+.gui2-combo-item.special {
+    color: #888;
+}
+
+.gui2-combo-empty {
+    padding: 4px 8px;
+    font-size: 11px;
+    color: #777;
+}
