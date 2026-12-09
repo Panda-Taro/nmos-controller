@@ -20,8 +20,12 @@ const UNLOCK_HOLD_MS  = 1000;   // 長押しでロック解除するまでの時
 let unlockHoldTimer   = null;   // 長押し判定タイマー
 let lockTapArmed      = false;  // アンロック中のタップ（=ロック）受付中
 
-// Dest表示エリアの最大行数（これを超える分はエリア内を縦スクロール）
-const DEST_MAX_ROWS   = 2;
+// Dest表示エリアに表示する行数（これを超える分はエリア内を縦スクロール）
+// 境目のドラッグで変えられる。画面を開くたびに初期値から始める
+const DEST_DEFAULT_ROWS = 2;
+const DEST_ROWS_KEY     = 'g2_dest_rows_on_reload';
+let destRows            = DEST_DEFAULT_ROWS;
+let splitterDrag        = null;   // 境目をドラッグ中の情報
 
 // Destラベルを1行に収めるために縮める文字の大きさの下限（px）
 const DEST_LABEL_MIN_PX = 10;
@@ -40,9 +44,11 @@ document.addEventListener(
         return;
     }
 
+    restoreDestRows();
     await loadPanel(panelId);
     initLock();
     initDestScroll();
+    initSplitter();
     connectWebSocket();
 });
 
@@ -131,7 +137,7 @@ function connectWebSocket() {
                 // 他クライアント（自分自身も含む）での
                 // レイアウト保存を検知し、最新状態を
                 // 反映するため画面を再読み込みする
-                location.reload();
+                reloadKeepingDestRows();
             }
         } catch (err) {
             console.error(err);
@@ -525,7 +531,7 @@ function fitDestLabels(list) {
 }
 
 // ==========================================
-// Dest表示エリアの高さ（最大2行）
+// Dest表示エリアの高さ（初期値2行）
 // ==========================================
 function initDestScroll() {
     const scroll =
@@ -539,39 +545,179 @@ function initDestScroll() {
     updateDestScrollHeight();
 }
 
-// ボタンの実際の高さから「2行分」の高さを求め、
-// Dest表示エリアの最大の高さとして設定する
-// （1〜2行のときは行数に合わせて縮み、3行目以降はエリア内スクロール）
-function updateDestScrollHeight() {
+// Destの各行の下端までの高さ（＝n行分を表示するのに必要な高さ）の一覧
+// 改行による空いた行も高さに含まれる
+function getDestRowHeights() {
     const scroll =
         document.querySelector('.g2-dest-scroll');
     const list =
         document.getElementById('g2-dest-list');
-    if (!scroll || !list) return;
+    if (!scroll || !list) return [];
 
-    const btn = list.querySelector('.g2-dest-btn');
-    if (!btn) {
-        scroll.style.maxHeight = '';
-        updateDestMoreBelow();
-        return;
+    // 行の下に付く余白（端数でスクロールが出ないよう1px足す）
+    // ボタンの間隔（8px）より小さいので、次の行はのぞかない
+    const scrollPad =
+        parseFloat(getComputedStyle(scroll).paddingBottom) || 0;
+    const extra =
+        (parseFloat(getComputedStyle(list).paddingBottom) || 0)
+        + scrollPad + 1;
+
+    const heights = [];
+    let lastTop = null;
+    list.querySelectorAll('.g2-dest-btn').forEach(btn => {
+        if (btn.offsetTop === lastTop) return;
+        lastTop = btn.offsetTop;
+        heights.push(Math.ceil(
+            btn.offsetTop + btn.offsetHeight + extra));
+    });
+    // 最後の行まで表示するときは、全体の高さにする
+    // （末尾に改行があってもスクロールが残らないように）
+    if (heights.length) {
+        heights[heights.length - 1] = Math.ceil(
+            list.offsetTop + list.offsetHeight + scrollPad + 1);
+    }
+    return heights;
+}
+
+// 表示できるDestの最大行数
+// （Sourceが最低1行は見える範囲。初期値の行数までは常に表示する）
+function getMaxDestRows(heights) {
+    const body     = document.querySelector('.g2-body');
+    const splitter = document.getElementById('g2-splitter');
+    const destPane = document.getElementById('g2-dest-pane');
+    const srcPane  = document.getElementById('g2-source-pane');
+    const scroll   = document.querySelector('.g2-dest-scroll');
+    if (!body || !splitter || !destPane || !srcPane || !scroll) {
+        return heights.length;
     }
 
-    const listStyle   = getComputedStyle(list);
-    const scrollStyle = getComputedStyle(scroll);
-    // 行の間隔はボタンの下余白で取っている
-    const rowH =
-        btn.getBoundingClientRect().height
-        + (parseFloat(getComputedStyle(btn).marginBottom) || 0);
+    const srcBtn = srcPane.querySelector('.g2-src-btn');
+    const srcMin = srcBtn
+        ? srcBtn.getBoundingClientRect().bottom
+            - srcPane.getBoundingClientRect().top
+            + srcPane.scrollTop + 8
+        : 60;
+    const avail =
+        body.clientHeight - splitter.offsetHeight
+        - (destPane.offsetHeight - scroll.offsetHeight)
+        - srcMin;
 
-    const maxH =
-        rowH * DEST_MAX_ROWS
-        + (parseFloat(listStyle.paddingTop)    || 0)
-        + (parseFloat(listStyle.paddingBottom) || 0)
-        + (parseFloat(scrollStyle.paddingBottom) || 0);
+    const fit = heights.filter(h => h <= avail).length;
+    return Math.min(
+        heights.length, Math.max(fit, DEST_DEFAULT_ROWS));
+}
 
-    // 端数で2行ちょうどでもスクロールが出ないよう1px余裕を持たせる
-    scroll.style.maxHeight = `${Math.ceil(maxH) + 1}px`;
+// Dest表示エリアの最大の高さを、表示する行数（destRows）に合わせる
+// （行数が少ないときは縮み、はみ出す行はエリア内スクロール）
+function updateDestScrollHeight() {
+    const scroll =
+        document.querySelector('.g2-dest-scroll');
+    if (!scroll) return;
+    // 境目をドラッグしている間は、指の位置を優先する
+    if (splitterDrag) return;
+
+    const heights = getDestRowHeights();
+    const maxRows = getMaxDestRows(heights);
+    const rows    = Math.min(destRows, maxRows);
+    scroll.style.maxHeight =
+        rows > 0 ? `${heights[rows - 1]}px` : '';
+
+    document.getElementById('g2-splitter')
+        ?.classList.toggle('disabled', maxRows <= 1);
     updateDestMoreBelow();
+}
+
+// ==========================================
+// DestとSourceの境目のドラッグ（v1.7.0）
+//   離したときに一番近い行の区切りにそろえる。この端末だけの表示
+// ==========================================
+function initSplitter() {
+    const splitter = document.getElementById('g2-splitter');
+    if (!splitter) return;
+    splitter.addEventListener('pointerdown', onSplitterDown);
+    splitter.addEventListener('pointermove', onSplitterMove);
+    ['pointerup', 'pointercancel', 'lostpointercapture']
+        .forEach(type =>
+            splitter.addEventListener(type, onSplitterUp));
+}
+
+function onSplitterDown(e) {
+    if (isLocked || splitterDrag) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+
+    const scroll  = document.querySelector('.g2-dest-scroll');
+    const heights = getDestRowHeights();
+    const maxRows = getMaxDestRows(heights);
+    if (!scroll || maxRows <= 1) return;
+
+    e.preventDefault();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    e.currentTarget.classList.add('dragging');
+    splitterDrag = {
+        pointerId: e.pointerId,
+        startY:    e.clientY,
+        startH:    scroll.offsetHeight,
+        height:    scroll.offsetHeight,
+        heights:   heights.slice(0, maxRows),
+        moved:     false
+    };
+}
+
+function onSplitterMove(e) {
+    const drag = splitterDrag;
+    if (!drag || e.pointerId !== drag.pointerId) return;
+
+    const dy = e.clientY - drag.startY;
+    // 触れただけのわずかな動きでは変えない
+    if (!drag.moved && Math.abs(dy) < 4) return;
+    drag.moved  = true;
+    drag.height = Math.max(drag.heights[0], Math.min(
+        drag.startH + dy,
+        drag.heights[drag.heights.length - 1]));
+
+    document.querySelector('.g2-dest-scroll')
+        .style.maxHeight = `${drag.height}px`;
+    updateDestMoreBelow();
+}
+
+function onSplitterUp(e) {
+    const drag = splitterDrag;
+    if (!drag || e.pointerId !== drag.pointerId) return;
+    splitterDrag = null;
+    document.getElementById('g2-splitter')
+        ?.classList.remove('dragging');
+
+    if (drag.moved) {
+        // 一番近い行の区切りにそろえる
+        let nearest = 0;
+        drag.heights.forEach((h, i) => {
+            if (Math.abs(h - drag.height)
+                < Math.abs(drag.heights[nearest] - drag.height)) {
+                nearest = i;
+            }
+        });
+        destRows = nearest + 1;
+    }
+    updateDestScrollHeight();
+}
+
+// レイアウト保存の通知による自動の再読み込みの前後だけ行数を引き継ぐ
+// （手動のリロードや開き直しでは初期値に戻る）
+function reloadKeepingDestRows() {
+    try {
+        sessionStorage.setItem(
+            DEST_ROWS_KEY, String(destRows));
+    } catch (e) { /* 保存できなければ初期値に戻るだけ */ }
+    location.reload();
+}
+
+function restoreDestRows() {
+    try {
+        const rows = parseInt(
+            sessionStorage.getItem(DEST_ROWS_KEY), 10);
+        sessionStorage.removeItem(DEST_ROWS_KEY);
+        if (rows >= 1) destRows = rows;
+    } catch (e) { /* 初期値のまま */ }
 }
 
 // 下にまだDestがある（3行目以降が隠れている）ときは薄い影を出す
@@ -958,6 +1104,9 @@ function enterLayoutEditMode() {
         ?.classList.add('layout-editing');
     document.getElementById('g2-source-pane')
         ?.classList.add('layout-editing');
+
+    // 改行の点線行が見えるようになる分、高さを計算し直す
+    updateDestScrollHeight();
 
     const destList   = document.getElementById('g2-dest-list');
     const sourceList = document.getElementById('g2-source-list');

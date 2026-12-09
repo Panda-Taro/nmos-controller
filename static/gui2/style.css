@@ -216,7 +216,6 @@ html, body {
 .g2-dest-pane {
     flex-shrink: 0;
     background: #1e1e1e;
-    border-bottom: 2px solid #333;
     padding: 8px 12px;
     display: flex;
     flex-direction: column;
@@ -272,8 +271,9 @@ html, body {
 }
 
 /* Dest表示エリア
-   右端で折り返し、最大2行分の高さまで表示する。
-   3行目以降はこのエリア内だけを縦スクロールする
+   右端で折り返し、初期値は2行分の高さまで表示する
+   （境目のドラッグで行数を変えられる）。
+   はみ出す行はこのエリア内だけを縦スクロールする
    （最大の高さは script.js の updateDestScrollHeight() で
      ボタンの実際の高さから計算して設定する） */
 .g2-dest-scroll {
@@ -306,7 +306,7 @@ html, body {
     flex-direction: row;
     flex-wrap: wrap;
     align-content: flex-start;
-    /* 行の間隔はボタンの下余白で取る（改行だけの行で隙間が二重にならない） */
+    /* 行の間隔はボタンの余白で取る（改行だけの行で隙間が二重にならない） */
     column-gap: 8px;
     row-gap: 0;
     padding: 2px;
@@ -615,10 +615,20 @@ html, body {
     cursor: grabbing !important;
 }
 
-/* 行の間隔（ボタンの下余白） */
-.g2-dest-btn,
+/* 行の間隔（ボタンの余白） */
 .g2-src-btn {
     margin-bottom: 8px;
+}
+
+/* Destは上余白で取り、1行目の分はリストごと上へずらして打ち消す
+   （下余白だと、一番下までスクロールしたときに余白の分だけ
+     上の行が切れて見えるため） */
+.g2-dest-list {
+    margin-top: -8px;
+}
+
+.g2-dest-btn {
+    margin-top: 8px;
 }
 
 /* ==========================================
@@ -651,6 +661,11 @@ html, body {
     cursor: grab;
     border-top: 2px dashed #777;
     padding: 0 4px;
+}
+
+.layout-editing .g2-dest-list .g2-break {
+    margin-top: 8px;
+    margin-bottom: 0;
 }
 
 .layout-editing .g2-break-tag {
@@ -697,4 +712,61 @@ html, body {
     letter-spacing: 0;
     cursor: grab;
     background: #2a2a2a;
+}
+
+/* ==========================================
+   DESTINATIONとSOURCEの境目（v1.7.0）
+   上下にドラッグしてDESTINATIONの高さを変える
+========================================== */
+.g2-splitter {
+    flex-shrink: 0;
+    position: relative;
+    height: 14px;
+    background: #262626;
+    border-top: 1px solid #3a3a3a;
+    border-bottom: 1px solid #3a3a3a;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: ns-resize;
+    touch-action: none;
+    -webkit-user-select: none;
+    user-select: none;
+    z-index: 2;
+}
+
+/* 指でつかみやすいよう、見た目より上下に広く反応させる */
+.g2-splitter::before {
+    content: '';
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: -7px;
+    bottom: -7px;
+}
+
+.g2-splitter-grip {
+    width: 56px;
+    height: 4px;
+    border-radius: 2px;
+    background: #777;
+    pointer-events: none;
+}
+
+.g2-splitter.dragging {
+    background: #1e3a34;
+}
+
+.g2-splitter.dragging .g2-splitter-grip {
+    background: #4ec9b0;
+}
+
+/* ロック中・動かせる行がないときは薄く表示 */
+.g2-lock-overlay.active ~ .g2-body .g2-splitter-grip,
+.g2-splitter.disabled .g2-splitter-grip {
+    opacity: 0.35;
+}
+
+.g2-splitter.disabled {
+    cursor: default;
 }
